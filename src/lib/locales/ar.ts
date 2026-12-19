@@ -162,7 +162,7 @@ export const AR: Record<TranslationKey, string> = {
   "search.trackerOkTitle": "اضغط للتصفية حسب {name} ({count} خلال {ms} مللي ثانية)",
   "search.addTorboxKeyHint": "أضف مفتاح TorBox لإظهار شارات الكاش الفوري",
   "search.emptyTitle": "بحث متعدد المصادر بأسلوب qBittorrent",
-  "search.emptyDesc1": "ابحث في 10 محركات مدمجة بالإضافة إلى",
+  "search.emptyDesc1": "ابحث عبر المحركات المفعّلة وإضافات qBittorrent بالإضافة إلى",
   "search.emptyDesc2": "المحلي — اضغط على أي مصدر أو تصنيف للتصفية فوراً، وصفِّ حسب اللغة المدمجة، ونزّل عبر",
   "search.torboxCache": "كاش TorBox",
   "search.trySample": "جرّب «{sample}»",

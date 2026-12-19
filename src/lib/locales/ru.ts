@@ -162,7 +162,7 @@ export const RU: Record<TranslationKey, string> = {
   "search.trackerOkTitle": "Нажмите для фильтра по {name} ({count} за {ms} мс)",
   "search.addTorboxKeyHint": "Добавьте ключ TorBox для отображения значков мгновенного кэша",
   "search.emptyTitle": "Мультипоиск по индексаторам в стиле qBittorrent",
-  "search.emptyDesc1": "Поиск по 10 встроенным индексаторам и вашим локальным",
+  "search.emptyDesc1": "Поиск по активным индексаторам, плагинам qBittorrent и вашим локальным",
   "search.emptyDesc2": "— нажимайте на трекер или категорию для мгновенного фильтра, отбирайте по языку и скачивайте через",
   "search.torboxCache": "кэш TorBox",
   "search.trySample": "Попробуйте «{sample}»",

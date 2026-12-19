@@ -162,7 +162,7 @@ export const DE: Record<TranslationKey, string> = {
   "search.trackerOkTitle": "Klicken, um nach {name} zu filtern ({count} in {ms}ms)",
   "search.addTorboxKeyHint": "TorBox-Key hinzufügen, um Sofort-Cache-Badges anzuzeigen",
   "search.emptyTitle": "Multi-Indexer-Suche im qBittorrent-Stil",
-  "search.emptyDesc1": "Durchsuche 10 integrierte Indexer + dein lokales",
+  "search.emptyDesc1": "Durchsuche aktive Indexer, qBittorrent-Plugins + dein lokales",
   "search.emptyDesc2": "— klicke auf einen Tracker oder eine Kategorie zum sofortigen Filtern, filtere nach Sprache und lade direkt über",
   "search.torboxCache": "TorBox Cache",
   "search.trySample": "Teste „{sample}“",

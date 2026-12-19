@@ -160,7 +160,7 @@ export const EN = {
   "search.trackerOkTitle": "Click to filter by {name} ({count} in {ms}ms)",
   "search.addTorboxKeyHint": "Add TorBox key to show Instant Cache badges",
   "search.emptyTitle": "qBittorrent-style Multi-Indexer Search",
-  "search.emptyDesc1": "Search 10 built-in indexers + your local",
+  "search.emptyDesc1": "Search enabled indexers, qBittorrent plugins + your local",
   "search.emptyDesc2": "— click any tracker count or category pill to filter instantly, filter by embedded language, and download via",
   "search.torboxCache": "TorBox Cache",
   "search.trySample": "Try “{sample}”",

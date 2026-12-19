@@ -162,7 +162,7 @@ export const TR: Record<TranslationKey, string> = {
   "search.trackerOkTitle": "{name} kaynağına göre filtrelemek için tıklayın ({count}, {ms}ms)",
   "search.addTorboxKeyHint": "Anlık Önbellek rozetlerini görmek için TorBox anahtarı ekleyin",
   "search.emptyTitle": "qBittorrent Tarzı Çoklu Dizinleyici Araması",
-  "search.emptyDesc1": "10 yerleşik dizinleyici ve yerel",
+  "search.emptyDesc1": "Etkin dizinleyiciler, qBittorrent eklentileri ve yerel",
   "search.emptyDesc2": "üzerinde arama yapın — anında filtrelemek için herhangi bir izleyici sayısına veya kategoriye tıklayın, gömülü dile göre süzün; hızlı indirme desteği:",
   "search.torboxCache": "TorBox Önbelleği",
   "search.trySample": "“{sample}” dene",
