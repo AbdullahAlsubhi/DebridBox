@@ -403,6 +403,56 @@ pub struct IndexerHealthStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchPluginInfo {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub url: String,
+    #[serde(default)]
+    pub source_url: Option<String>,
+    pub enabled: bool,
+    #[serde(default)]
+    pub categories: Vec<String>,
+    pub file_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PythonRuntimeStatus {
+    pub available: bool,
+    pub command: Option<String>,
+    pub version: Option<String>,
+    pub supported_platform: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QbitImportCandidate {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub url: String,
+    pub file_path: String,
+    pub already_installed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginUpdateReport {
+    pub checked: usize,
+    pub installed: Vec<String>,
+    pub updated: Vec<String>,
+    pub up_to_date: usize,
+    pub skipped: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalTorznabCandidate {
+    pub kind: String,
+    pub url: String,
+    pub suggested_torznab_url: String,
+    pub reachable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HatchZipStatus {
     pub available: bool,
     pub path: Option<String>,

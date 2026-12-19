@@ -11,8 +11,9 @@ Grab the latest prebuilt installers for **Windows** (`.exe` / `.msi`), **Linux**
 - **Multi-Debrid Cloud Manager**
   - Unified `DebridProvider` backend supporting **TorBox**, **Real-Debrid**, **AllDebrid**, and **Premiumize**.
   - Manage multiple accounts, switch active providers in one click, inspect files inside torrents, inspect remote ZIPs over HTTP byte-range, copy direct links, or stream straight to **MPV / VLC** (and Android video players).
-- **Bring-Your-Own-Indexers Search (Torznab + LinuxTracker)**
-  - Ships clean with **LinuxTracker** (open-source Linux/BSD ISO tracker) built in plus full **Jackett / Prowlarr (Torznab)** custom indexer support in **Settings → Search & Library**.
+- **qBittorrent Search Plugins + Torznab (Jackett / Prowlarr)**
+  - Ships clean with **LinuxTracker** (open-source Linux/BSD ISO tracker) built in.
+  - Click **Search plugins...** right in the Search view to install any **qBittorrent `.py` search plugin** (by URL, local `.py` file, **1-click Import from qBittorrent**, or **Check for updates** via qBittorrent's official plugin registry), or connect **Jackett / Prowlarr (Torznab)** with automatic local server detection (works natively on Windows, Linux & Android).
   - Automatic info-hash deduplication, instant category/language/quality filters, and live Debrid cache indicators.
 - **High-Speed Multi-Connection Download Engine (Rust)**
   - Segmented parallel HTTP `206 Partial Content` downloads (1–32 connections, dynamic work-stealing, NTFS sparse allocation on Windows, 64-byte resume overlap verification).

@@ -241,8 +241,8 @@ export const WatchListView = memo(function WatchListView({
   };
 
   return (
-    <div className="h-full overflow-y-auto p-3.5 md:p-6">
-      <div className="max-w-5xl mx-auto space-y-4 md:space-y-5 pb-6">
+    <div className="h-full overflow-y-auto p-3.5 md:p-6 xl:p-8">
+      <div className="w-full max-w-[1600px] mx-auto space-y-4 md:space-y-5 pb-6">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>

@@ -15,6 +15,7 @@ import {
   Loader2,
   Magnet,
   Plus,
+  Puzzle,
   RefreshCw,
   RotateCcw,
   Save,
@@ -66,6 +67,7 @@ interface SettingsViewProps {
   onSettingsSaved: (s: AppSettings) => void;
   onAccountsChanged: () => void;
   onEnginesChanged: () => void;
+  onOpenSearchPlugins?: (autoCheck?: boolean) => void;
   onNotify: (type: "success" | "error" | "info", title: string, detail?: string) => void;
 }
 
@@ -240,6 +242,7 @@ export const SettingsView = memo(function SettingsView({
   onSettingsSaved,
   onAccountsChanged,
   onEnginesChanged,
+  onOpenSearchPlugins,
   onNotify,
 }: SettingsViewProps) {
   const { lang, t } = useI18n();
@@ -647,7 +650,7 @@ export const SettingsView = memo(function SettingsView({
     <div className="relative flex flex-col h-full overflow-hidden">
       {/* Sticky Header + Category Tabs */}
       <header className="shrink-0 border-b border-[#D4BE98]/10 bg-[#151518] px-3.5 md:px-6 pt-3.5 md:pt-5 pb-3">
-        <div className="max-w-3xl mx-auto space-y-3">
+        <div className="w-full max-w-[1200px] mx-auto space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base md:text-lg font-semibold text-[#EAE0CC] tracking-tight">
               {t("settings.title")}
@@ -695,7 +698,7 @@ export const SettingsView = memo(function SettingsView({
 
       {/* Active Tab Content */}
       <div className="flex-1 overflow-y-auto px-3.5 md:px-6 py-4 md:py-5">
-        <div key={tab} className="db-view-enter max-w-3xl mx-auto space-y-3 pb-20">
+        <div key={tab} className="db-view-enter w-full max-w-[1200px] mx-auto space-y-3 pb-20">
           {/* GENERAL */}
           {tab === "general" && (
             <>
@@ -1536,26 +1539,38 @@ export const SettingsView = memo(function SettingsView({
               </section>
 
               <section className="rounded-xl border border-[#D4BE98]/12 bg-[#222226] p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-[#99896E]">
                     {t("settings.engines", {
                       enabled: draft.enabled_search_engines.length,
                       total: builtInEngines.length,
                     })}
                   </span>
-                  <button
-                    type="button"
-                    onClick={handleCheckIndexerHealth}
-                    disabled={checkingHealth}
-                    className={btnGhostCls}
-                  >
-                    {checkingHealth ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Activity className="h-3.5 w-3.5" />
+                  <div className="flex items-center gap-2">
+                    {onOpenSearchPlugins && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenSearchPlugins(false)}
+                        className={btnPrimaryCls}
+                      >
+                        <Puzzle className="h-3.5 w-3.5" />
+                        <span>{t("plugins.button")}</span>
+                      </button>
                     )}
-                    <span>{t("settings.checkHealth")}</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={handleCheckIndexerHealth}
+                      disabled={checkingHealth}
+                      className={btnGhostCls}
+                    >
+                      {checkingHealth ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Activity className="h-3.5 w-3.5" />
+                      )}
+                      <span>{t("settings.checkHealth")}</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">

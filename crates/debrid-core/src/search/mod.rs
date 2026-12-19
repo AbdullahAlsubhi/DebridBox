@@ -1,7 +1,9 @@
 pub mod linuxtracker;
+pub mod qbit_plugin;
 pub mod torznab;
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -13,7 +15,7 @@ use reqwest::Client;
 use crate::debrid::DebridProvider;
 use crate::error::Result;
 use crate::models::{
-    CustomIndexer, IndexerHealthStatus, SearchCategory, SearchEngineDescriptor,
+    CustomIndexer, IndexerHealthStatus, SearchCategory, SearchEngineDescriptor, SearchPluginInfo,
     SearchProviderStatus, SearchResponse, SearchResult,
 };
 
@@ -39,6 +41,7 @@ pub fn list_engine_descriptors(
     client: &Client,
     enabled_ids: &[String],
     custom_indexers: &[CustomIndexer],
+    search_plugins: &[SearchPluginInfo],
 ) -> Vec<SearchEngineDescriptor> {
     let enabled_set: HashSet<&str> = enabled_ids.iter().map(|s| s.as_str()).collect();
     let mut list: Vec<SearchEngineDescriptor> = built_in_providers(client)
@@ -56,6 +59,25 @@ pub fn list_engine_descriptors(
         })
         .collect();
 
+    for plugin in search_plugins {
+        list.push(SearchEngineDescriptor {
+            id: format!("plugin:{}", plugin.id),
+            name: plugin.name.clone(),
+            description: if plugin.url.is_empty() {
+                format!("qBittorrent plugin v{}", plugin.version)
+            } else {
+                format!("qBittorrent plugin v{} ({})", plugin.version, plugin.url)
+            },
+            categories: if plugin.categories.is_empty() {
+                vec!["All".into()]
+            } else {
+                plugin.categories.clone()
+            },
+            built_in: false,
+            enabled: plugin.enabled,
+        });
+    }
+
     for idx in custom_indexers {
         list.push(SearchEngineDescriptor {
             id: format!("torznab:{}", idx.id),
@@ -70,16 +92,27 @@ pub fn list_engine_descriptors(
     list
 }
 
-/// Pings every built-in and custom Torznab search engine in parallel with a tight timeout and
+/// Pings every built-in, plugin, and custom Torznab search engine in parallel with a tight timeout and
 /// returns online status + latency in milliseconds.
 pub async fn check_indexers_health(
     client: &Client,
     custom_indexers: &[CustomIndexer],
+    search_plugins: &[SearchPluginInfo],
+    app_data_dir: &Path,
 ) -> Vec<IndexerHealthStatus> {
     let mut targets: Vec<(Arc<dyn SearchProvider>, bool)> = built_in_providers(client)
         .into_iter()
         .map(|p| (p, true))
         .collect();
+    for plugin in search_plugins.iter().filter(|p| p.enabled) {
+        targets.push((
+            Arc::new(qbit_plugin::QbitPluginProvider::new(
+                app_data_dir.to_path_buf(),
+                plugin.clone(),
+            )),
+            false,
+        ));
+    }
     for ci in custom_indexers {
         targets.push((
             Arc::new(torznab::TorznabProvider::new(client.clone(), ci.clone())),
@@ -139,6 +172,8 @@ pub async fn aggregate_search(
     selected_engines: Option<&[String]>,
     enabled_default_engines: &[String],
     custom_indexers: &[CustomIndexer],
+    search_plugins: &[SearchPluginInfo],
+    app_data_dir: &Path,
     debrid_provider: Option<Arc<dyn DebridProvider>>,
     check_cache: bool,
 ) -> SearchResponse {
@@ -159,6 +194,9 @@ pub async fn aggregate_search(
         Some(list) if !list.is_empty() => list.iter().cloned().collect(),
         _ => {
             let mut s: HashSet<String> = enabled_default_engines.iter().cloned().collect();
+            for p in search_plugins.iter().filter(|p| p.enabled) {
+                s.insert(format!("plugin:{}", p.id));
+            }
             for ci in custom_indexers.iter().filter(|c| c.enabled) {
                 s.insert(format!("torznab:{}", ci.id));
             }
@@ -173,6 +211,17 @@ pub async fn aggregate_search(
                 && p.supports_category(category)
         })
         .collect();
+
+    for plugin in search_plugins {
+        let pid = format!("plugin:{}", plugin.id);
+        if plugin.enabled && (filter_set.is_empty() || filter_set.contains(&pid)) {
+            let provider =
+                qbit_plugin::QbitPluginProvider::new(app_data_dir.to_path_buf(), plugin.clone());
+            if provider.supports_category(category) {
+                active_providers.push(Arc::new(provider));
+            }
+        }
+    }
 
     for ci in custom_indexers {
         let tid = format!("torznab:{}", ci.id);

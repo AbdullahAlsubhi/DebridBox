@@ -14,6 +14,7 @@ import { RemoteZipModal, type RemoteZipTarget } from "./components/RemoteZipModa
 import { VideoPreviewPlayer, type VideoPreviewTarget } from "./components/VideoPreviewPlayer";
 import { ClipboardWatcherBanner } from "./components/ClipboardWatcherBanner";
 import { PowerActionBanner } from "./components/PowerActionBanner";
+import { SearchPluginsModal } from "./components/SearchPluginsModal";
 import { HomeView } from "./views/HomeView";
 import { SearchView } from "./views/SearchView";
 import { CloudView } from "./views/CloudView";
@@ -124,6 +125,7 @@ export default function App() {
   const tabHistoryRef = useRef<NavTab[]>([]);
   const activeTabRef = useRef<NavTab>("home");
   const quickAddOpenRef = useRef(false);
+  const searchPluginsOpenRef = useRef(false);
   const filePickOpenRef = useRef(false);
   const subtitlesOpenRef = useRef(false);
   const remoteZipOpenRef = useRef(false);
@@ -161,6 +163,8 @@ export default function App() {
     nonce: number;
   } | null>(null);
   const [searchFocusTick, setSearchFocusTick] = useState(0);
+  const [searchPluginsOpen, setSearchPluginsOpen] = useState(false);
+  const [searchPluginsAutoCheck, setSearchPluginsAutoCheck] = useState(false);
 
   // Clipboard Watcher state
   const [clipboardMatch, setClipboardMatch] = useState<ClipboardMatch | null>(null);
@@ -189,6 +193,9 @@ export default function App() {
   useEffect(() => {
     quickAddOpenRef.current = quickAddOpen;
   }, [quickAddOpen]);
+  useEffect(() => {
+    searchPluginsOpenRef.current = searchPluginsOpen;
+  }, [searchPluginsOpen]);
   useEffect(() => {
     filePickOpenRef.current = filePickState !== null;
   }, [filePickState]);
@@ -551,6 +558,11 @@ export default function App() {
       }
       if (filePickOpenRef.current) {
         setFilePickState(null);
+        return true;
+      }
+      if (searchPluginsOpenRef.current) {
+        setSearchPluginsOpen(false);
+        setSearchPluginsAutoCheck(false);
         return true;
       }
       if (quickAddOpenRef.current) {
@@ -998,6 +1010,11 @@ export default function App() {
     []
   );
   const handleGoToDownloads = useCallback(() => navigateTab("downloads"), [navigateTab]);
+  const handleOpenSearchPlugins = useCallback((autoCheck = false) => {
+    setSearchPluginsAutoCheck(autoCheck);
+    setSearchPluginsOpen(true);
+  }, []);
+
   const handleGoToSettings = useCallback(() => navigateTab("settings"), [navigateTab]);
   const handleGoToWatchList = useCallback(() => {
     setWatchNewCount(0);
@@ -1117,8 +1134,10 @@ export default function App() {
             activeAccount={activeAccount}
             autoDownloadCached={settings.auto_download_cached}
             isAndroid={isAndroid}
+            engines={engines}
             watchNewCount={watchNewCount}
             onOpenWatchList={handleGoToWatchList}
+            onOpenSearchPlugins={handleOpenSearchPlugins}
             recentSearches={settings.recent_searches ?? []}
             onSearchPerformed={handleSearchPerformed}
             onRemoveRecentSearch={handleRemoveRecentSearch}
@@ -1202,6 +1221,7 @@ export default function App() {
             onSettingsSaved={setSettings}
             onAccountsChanged={handleAccountsChanged}
             onEnginesChanged={refreshEngines}
+            onOpenSearchPlugins={handleOpenSearchPlugins}
             onNotify={notify}
           />
           </div>
@@ -1216,6 +1236,21 @@ export default function App() {
         onCloudAdded={refreshCloud}
         onNeedsFilePick={(item, saveDir) => setFilePickState({ item, saveDir })}
         onDownloadStarted={() => setActiveTab("downloads")}
+        onNotify={notify}
+      />
+
+      <SearchPluginsModal
+        open={searchPluginsOpen}
+        isAndroid={isAndroid}
+        settings={settings}
+        engines={engines}
+        initialCheckUpdates={searchPluginsAutoCheck}
+        onClose={() => {
+          setSearchPluginsOpen(false);
+          setSearchPluginsAutoCheck(false);
+        }}
+        onSettingsChange={setSettings}
+        onEnginesChanged={refreshEngines}
         onNotify={notify}
       />
 

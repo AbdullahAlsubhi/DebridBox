@@ -27,10 +27,12 @@ use crate::models::{
     AccountView, AddTorrentOptions, AddTorrentResult, AppSettings, ChecksumResult,
     CloudDownloadSource, CloudFile, CloudItem, CloudItemKind, CustomIndexer, DebridAccount,
     DebridProviderKind, DiskSpaceInfo, DownloadCompletedEvent, DownloadEvent, DownloadTask,
-    DownloadsSnapshot, ExistingSubtitleInfo, HatchZipStatus, IndexerHealthStatus, RemoteZipEntry,
-    RemoteZipListing, SearchCategory, SearchEngineDescriptor, SearchResponse,
-    SettingsBackupBundle, SettingsImportSummary, SubtitleFetchReport, TorrentAction,
-    UpdateCheckResult, UserAccountInfo, WatchCheckMatch, WatchCheckSummary, WatchItem,
+    DownloadsSnapshot, ExistingSubtitleInfo, HatchZipStatus, IndexerHealthStatus,
+    LocalTorznabCandidate, PluginUpdateReport, PythonRuntimeStatus, QbitImportCandidate,
+    RemoteZipEntry, RemoteZipListing, SearchCategory, SearchEngineDescriptor, SearchPluginInfo,
+    SearchResponse, SettingsBackupBundle, SettingsImportSummary, SubtitleFetchReport,
+    TorrentAction, UpdateCheckResult, UserAccountInfo, WatchCheckMatch, WatchCheckSummary,
+    WatchItem,
 };
 use crate::storage::Storage;
 
@@ -481,11 +483,58 @@ impl AppEngine {
     pub fn list_search_engines(&self) -> Result<Vec<SearchEngineDescriptor>> {
         let settings = self.storage.get_settings()?;
         let custom = self.storage.list_custom_indexers()?;
+        let plugins = search::qbit_plugin::list_plugins(&self.app_data_dir);
         Ok(search::list_engine_descriptors(
             &self.client,
             &settings.enabled_search_engines,
             &custom,
+            &plugins,
         ))
+    }
+
+    // ---- qBittorrent Search Plugins & Local Torznab Discovery ----
+
+    pub fn get_python_runtime_status(&self) -> PythonRuntimeStatus {
+        search::qbit_plugin::detect_python_runtime()
+    }
+
+    pub fn list_search_plugins(&self) -> Vec<SearchPluginInfo> {
+        search::qbit_plugin::list_plugins(&self.app_data_dir)
+    }
+
+    pub async fn install_search_plugin_from_url(&self, url: String) -> Result<SearchPluginInfo> {
+        search::qbit_plugin::install_plugin_from_url(&self.app_data_dir, &self.client, &url).await
+    }
+
+    pub async fn install_search_plugin_from_file(&self, path: String) -> Result<SearchPluginInfo> {
+        search::qbit_plugin::install_plugin_from_file(&self.app_data_dir, Path::new(&path)).await
+    }
+
+    pub fn toggle_search_plugin(&self, id: &str, enabled: bool) -> Result<Vec<SearchPluginInfo>> {
+        search::qbit_plugin::toggle_plugin(&self.app_data_dir, id, enabled)
+    }
+
+    pub fn remove_search_plugin(&self, id: &str) -> Result<Vec<SearchPluginInfo>> {
+        search::qbit_plugin::remove_plugin(&self.app_data_dir, id)
+    }
+
+    pub fn scan_qbittorrent_plugins(&self) -> Vec<QbitImportCandidate> {
+        search::qbit_plugin::scan_qbittorrent_plugins(&self.app_data_dir)
+    }
+
+    pub async fn import_qbittorrent_plugins(
+        &self,
+        file_paths: Vec<String>,
+    ) -> Result<Vec<SearchPluginInfo>> {
+        search::qbit_plugin::import_qbittorrent_plugins(&self.app_data_dir, &file_paths).await
+    }
+
+    pub async fn check_search_plugin_updates(&self) -> Result<PluginUpdateReport> {
+        search::qbit_plugin::check_for_plugin_updates(&self.app_data_dir, &self.client).await
+    }
+
+    pub async fn detect_local_torznab_servers(&self) -> Vec<LocalTorznabCandidate> {
+        search::qbit_plugin::detect_local_torznab_servers(&self.client).await
     }
 
     pub fn list_custom_indexers(&self) -> Result<Vec<CustomIndexer>> {
@@ -529,6 +578,7 @@ impl AppEngine {
     ) -> Result<SearchResponse> {
         let settings = self.storage.get_settings()?;
         let custom = self.storage.list_custom_indexers()?;
+        let plugins = search::qbit_plugin::list_plugins(&self.app_data_dir);
         let should_check_cache = check_cache.unwrap_or(settings.auto_check_cache);
 
         let active_provider = self
@@ -543,6 +593,8 @@ impl AppEngine {
             engines.as_deref(),
             &settings.enabled_search_engines,
             &custom,
+            &plugins,
+            &self.app_data_dir,
             active_provider,
             should_check_cache,
         )
@@ -551,7 +603,8 @@ impl AppEngine {
 
     pub async fn check_indexers_health(&self) -> Result<Vec<IndexerHealthStatus>> {
         let custom = self.storage.list_custom_indexers()?;
-        Ok(search::check_indexers_health(&self.client, &custom).await)
+        let plugins = search::qbit_plugin::list_plugins(&self.app_data_dir);
+        Ok(search::check_indexers_health(&self.client, &custom, &plugins, &self.app_data_dir).await)
     }
 
     pub async fn check_hashes_cached(&self, hashes: Vec<String>) -> Result<HashMap<String, bool>> {
@@ -576,6 +629,64 @@ impl AppEngine {
         provider.get_item_details(&account.id, item_id, kind).await
     }
 
+    async fn add_magnet_or_torrent_url(
+        &self,
+        provider: &dyn DebridProvider,
+        magnet_or_url: &str,
+        opts: &AddTorrentOptions,
+    ) -> Result<AddTorrentResult> {
+        let trimmed = magnet_or_url.trim();
+        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            let no_redirect_client = Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(12))
+                .user_agent(format!(
+                    "DebridBox/{} (+https://github.com/AbdullahAlsubhi/DebridBox)",
+                    env!("CARGO_PKG_VERSION")
+                ))
+                .build()?;
+
+            let mut current_url = trimmed.to_string();
+            for _ in 0..5 {
+                let resp = no_redirect_client.get(&current_url).send().await?;
+                if resp.status().is_redirection() {
+                    if let Some(loc) = resp
+                        .headers()
+                        .get(reqwest::header::LOCATION)
+                        .and_then(|v| v.to_str().ok())
+                    {
+                        if loc.starts_with("magnet:") {
+                            return provider.add_magnet(loc, opts).await;
+                        }
+                        if let Ok(base) = reqwest::Url::parse(&current_url) {
+                            if let Ok(next) = base.join(loc) {
+                                current_url = next.to_string();
+                                continue;
+                            }
+                        }
+                    }
+                }
+                if !resp.status().is_success() {
+                    return Err(DebridError::Other(format!(
+                        "Failed to download .torrent link (HTTP {})",
+                        resp.status()
+                    )));
+                }
+                let bytes = resp.bytes().await?.to_vec();
+                let fname = current_url
+                    .split('?')
+                    .next()
+                    .and_then(|s| s.rsplit('/').next())
+                    .filter(|s| s.ends_with(".torrent"))
+                    .unwrap_or("release.torrent")
+                    .to_string();
+                return provider.add_torrent_bytes(&fname, bytes, opts).await;
+            }
+            return Err(DebridError::Other("Too many redirects resolving .torrent link".into()));
+        }
+        provider.add_magnet(trimmed, opts).await
+    }
+
     pub async fn add_magnet(
         &self,
         magnet: String,
@@ -590,7 +701,8 @@ impl AppEngine {
             as_queued: false,
             custom_name,
         };
-        provider.add_magnet(&magnet, &opts).await
+        self.add_magnet_or_torrent_url(provider.as_ref(), &magnet, &opts)
+            .await
     }
 
     pub async fn add_torrent_file(
@@ -717,7 +829,9 @@ impl AppEngine {
             custom_name: title.clone(),
         };
 
-        let added = provider.add_magnet(&magnet, &opts).await?;
+        let added = self
+            .add_magnet_or_torrent_url(provider.as_ref(), &magnet, &opts)
+            .await?;
         if !auto_download || added.item_id.is_empty() {
             return Ok(QuickActionOutcome {
                 added,

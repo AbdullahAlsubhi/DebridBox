@@ -179,6 +179,34 @@
   }
 }
 
+/* Smooth proportional scaling on wide & fullscreen desktop displays (never affects mobile or compact windows) */
+@media (min-width: 1500px) and (min-height: 820px) {
+  html {
+    font-size: 17px;
+  }
+  .text-\[10px\] {
+    font-size: 0.66rem;
+  }
+  .text-\[11px\] {
+    font-size: 0.72rem;
+  }
+  .text-\[13px\] {
+    font-size: 0.84rem;
+  }
+}
+
+@media (min-width: 1840px) and (min-height: 940px) {
+  html {
+    font-size: 18.5px;
+  }
+}
+
+@media (min-width: 2300px) and (min-height: 1120px) {
+  html {
+    font-size: 20px;
+  }
+}
+
 /* Map legacy dark-slate hex utilities cleanly onto Matte Graphite (and OLED when selected) */
 .bg-\[\#0b0e14\] {
   background-color: var(--bg-base) !important;

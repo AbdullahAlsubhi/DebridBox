@@ -20,14 +20,19 @@ import type {
   ExternalIntake,
   HatchZipStatus,
   IndexerHealthStatus,
+  LocalTorznabCandidate,
   PlatformInfo,
+  PluginUpdateReport,
   ProtocolAssociationStatus,
+  PythonRuntimeStatus,
+  QbitImportCandidate,
   QuickActionOutcome,
   RemoteZipEntry,
   RemoteZipListing,
   RemoteZipProgressEvent,
   SearchCategory,
   SearchEngineDescriptor,
+  SearchPluginInfo,
   SearchResponse,
   SettingsImportSummary,
   SubtitleFetchReport,
@@ -97,6 +102,25 @@ export const api = {
   }) => invoke<CustomIndexer>("save_custom_indexer", params),
   deleteCustomIndexer: (id: string) =>
     invoke<void>("delete_custom_indexer", { id }),
+  getPythonRuntimeStatus: () =>
+    invoke<PythonRuntimeStatus>("get_python_runtime_status"),
+  listSearchPlugins: () => invoke<SearchPluginInfo[]>("list_search_plugins"),
+  installSearchPluginFromUrl: (url: string) =>
+    invoke<SearchPluginInfo>("install_search_plugin_from_url", { url }),
+  installSearchPluginFromFile: (path: string) =>
+    invoke<SearchPluginInfo>("install_search_plugin_from_file", { path }),
+  toggleSearchPlugin: (id: string, enabled: boolean) =>
+    invoke<SearchPluginInfo[]>("toggle_search_plugin", { id, enabled }),
+  removeSearchPlugin: (id: string) =>
+    invoke<SearchPluginInfo[]>("remove_search_plugin", { id }),
+  scanQbittorrentPlugins: () =>
+    invoke<QbitImportCandidate[]>("scan_qbittorrent_plugins"),
+  importQbittorrentPlugins: (filePaths: string[]) =>
+    invoke<SearchPluginInfo[]>("import_qbittorrent_plugins", { filePaths }),
+  checkSearchPluginUpdates: () =>
+    invoke<PluginUpdateReport>("check_search_plugin_updates"),
+  detectLocalTorznabServers: () =>
+    invoke<LocalTorznabCandidate[]>("detect_local_torznab_servers"),
   searchTorrents: (params: {
     query: string;
     category: SearchCategory;
@@ -466,6 +490,19 @@ export const api = {
       filters: [{ name: "Executable", extensions: ["exe", "app", "sh"] }],
     });
     return typeof selected === "string" ? selected : null;
+  },
+
+  pickPluginFiles: async (): Promise<string[]> => {
+    const selected = await open({
+      directory: false,
+      multiple: true,
+      title: "Select qBittorrent Search Plugin (.py)",
+      filters: [{ name: "Python Search Plugin", extensions: ["py"] }],
+    });
+    if (Array.isArray(selected)) {
+      return selected.filter((s): s is string => typeof s === "string");
+    }
+    return typeof selected === "string" ? [selected] : [];
   },
 
   pickVideoFile: async (): Promise<string | null> => {

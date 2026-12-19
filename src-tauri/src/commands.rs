@@ -6,10 +6,11 @@ use base64::Engine as _;
 use debrid_core::models::{
     AccountView, AddTorrentResult, AppSettings, ChecksumResult, CloudItem, CloudItemKind,
     CustomIndexer, DebridProviderKind, DiskSpaceInfo, DownloadEvent, DownloadTask,
-    DownloadsSnapshot, ExistingSubtitleInfo, HatchZipStatus, IndexerHealthStatus, RemoteZipEntry,
-    RemoteZipListing, SearchCategory, SearchEngineDescriptor, SearchResponse,
-    SettingsImportSummary, SubtitleFetchReport, TorrentAction, UpdateCheckResult, UserAccountInfo,
-    WatchCheckSummary, WatchItem,
+    DownloadsSnapshot, ExistingSubtitleInfo, HatchZipStatus, IndexerHealthStatus,
+    LocalTorznabCandidate, PluginUpdateReport, PythonRuntimeStatus, QbitImportCandidate,
+    RemoteZipEntry, RemoteZipListing, SearchCategory, SearchEngineDescriptor, SearchPluginInfo,
+    SearchResponse, SettingsImportSummary, SubtitleFetchReport, TorrentAction, UpdateCheckResult,
+    UserAccountInfo, WatchCheckSummary, WatchItem,
 };
 use debrid_core::{AppEngine, QuickActionOutcome};
 use serde::Serialize;
@@ -174,6 +175,88 @@ pub fn save_custom_indexer(
 #[tauri::command]
 pub fn delete_custom_indexer(engine: State<'_, AppEngine>, id: String) -> CmdResult<()> {
     engine.delete_custom_indexer(&id).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn get_python_runtime_status(engine: State<'_, AppEngine>) -> PythonRuntimeStatus {
+    engine.get_python_runtime_status()
+}
+
+#[tauri::command]
+pub fn list_search_plugins(engine: State<'_, AppEngine>) -> Vec<SearchPluginInfo> {
+    engine.list_search_plugins()
+}
+
+#[tauri::command]
+pub async fn install_search_plugin_from_url(
+    engine: State<'_, AppEngine>,
+    url: String,
+) -> CmdResult<SearchPluginInfo> {
+    engine
+        .install_search_plugin_from_url(url)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn install_search_plugin_from_file(
+    engine: State<'_, AppEngine>,
+    path: String,
+) -> CmdResult<SearchPluginInfo> {
+    engine
+        .install_search_plugin_from_file(path)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn toggle_search_plugin(
+    engine: State<'_, AppEngine>,
+    id: String,
+    enabled: bool,
+) -> CmdResult<Vec<SearchPluginInfo>> {
+    engine.toggle_search_plugin(&id, enabled).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn remove_search_plugin(
+    engine: State<'_, AppEngine>,
+    id: String,
+) -> CmdResult<Vec<SearchPluginInfo>> {
+    engine.remove_search_plugin(&id).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn scan_qbittorrent_plugins(engine: State<'_, AppEngine>) -> Vec<QbitImportCandidate> {
+    engine.scan_qbittorrent_plugins()
+}
+
+#[tauri::command]
+pub async fn import_qbittorrent_plugins(
+    engine: State<'_, AppEngine>,
+    file_paths: Vec<String>,
+) -> CmdResult<Vec<SearchPluginInfo>> {
+    engine
+        .import_qbittorrent_plugins(file_paths)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn check_search_plugin_updates(
+    engine: State<'_, AppEngine>,
+) -> CmdResult<PluginUpdateReport> {
+    engine
+        .check_search_plugin_updates()
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn detect_local_torznab_servers(
+    engine: State<'_, AppEngine>,
+) -> CmdResult<Vec<LocalTorznabCandidate>> {
+    Ok(engine.detect_local_torznab_servers().await)
 }
 
 #[tauri::command]

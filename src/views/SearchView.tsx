@@ -11,6 +11,8 @@ import {
   Filter,
   Languages,
   Loader2,
+  Puzzle,
+  RefreshCw,
   Search,
   SlidersHorizontal,
   X,
@@ -30,6 +32,7 @@ import type {
   CloudItem,
   SaveChoice,
   SearchCategory,
+  SearchEngineDescriptor,
   SearchResponse,
   SearchResult,
 } from "../types";
@@ -40,8 +43,10 @@ interface SearchViewProps {
   activeAccount: AccountView | null;
   autoDownloadCached: boolean;
   isAndroid?: boolean;
+  engines?: SearchEngineDescriptor[];
   watchNewCount?: number;
   onOpenWatchList?: () => void;
+  onOpenSearchPlugins?: (autoCheck?: boolean) => void;
   recentSearches: string[];
   onSearchPerformed: (query: string) => void;
   onRemoveRecentSearch: (query: string) => void;
@@ -352,8 +357,10 @@ export const SearchView = memo(function SearchView({
   activeAccount,
   autoDownloadCached,
   isAndroid = false,
+  engines = [],
   watchNewCount = 0,
   onOpenWatchList,
+  onOpenSearchPlugins,
   recentSearches,
   onSearchPerformed,
   onRemoveRecentSearch,
@@ -828,6 +835,18 @@ export const SearchView = memo(function SearchView({
             )}
             <span className="hidden sm:inline">{t("common.search")}</span>
           </button>
+          {onOpenSearchPlugins && (
+            <button
+              type="button"
+              onClick={() => onOpenSearchPlugins(false)}
+              title={t("plugins.button")}
+              aria-label={t("plugins.button")}
+              className="db-press min-h-[44px] md:min-h-0 inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#D4BE98]/18 bg-[#222226] hover:bg-[#2A2A2F] hover:border-[#E78A4E]/35 px-3 py-2 text-xs font-medium text-[#D4BE98] hover:text-[#EAE0CC] cursor-pointer shrink-0"
+            >
+              <Puzzle className="h-4 w-4 text-[#E78A4E] shrink-0" />
+              <span className="hidden lg:inline">{t("plugins.button")}</span>
+            </button>
+          )}
           {onOpenWatchList && (
             <button
               type="button"
@@ -1144,8 +1163,43 @@ export const SearchView = memo(function SearchView({
               {t("search.emptyDesc2")}{" "}
               <span className="text-emerald-300 font-medium">{t("search.torboxCache")}</span>.
             </p>
+            {onOpenSearchPlugins && engines.filter((e) => e.enabled).length <= 1 && (
+              <div className="mt-4 w-full max-w-lg rounded-xl border border-[#E78A4E]/30 bg-[#E78A4E]/[0.08] px-4 py-3 text-start space-y-2.5">
+                <div className="flex items-start gap-2.5">
+                  <Puzzle className="h-4 w-4 text-[#E78A4E] shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-semibold text-[#EAE0CC]">
+                      {t("plugins.fewSourcesTitle")}
+                    </div>
+                    <p className="text-[11px] text-[#D4BE98]/85 leading-relaxed">
+                      {t("plugins.fewSourcesDesc")}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onOpenSearchPlugins(false)}
+                    className="db-press inline-flex items-center gap-1.5 rounded-lg bg-[#E78A4E] hover:bg-[#F09B63] px-3 py-1.5 text-xs font-semibold text-[#1B1B1E] cursor-pointer"
+                  >
+                    <Puzzle className="h-3.5 w-3.5" />
+                    <span>{t("plugins.button")}</span>
+                  </button>
+                  {!isAndroid && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenSearchPlugins(true)}
+                      className="db-press inline-flex items-center gap-1.5 rounded-lg border border-[#D4BE98]/22 bg-[#222226] hover:bg-[#2A2A2F] px-3 py-1.5 text-xs font-medium text-[#EAE0CC] cursor-pointer"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5 text-[#E78A4E]" />
+                      <span>{t("plugins.checkUpdates")}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
             <div className="mt-5 flex flex-wrap justify-center gap-2">
-              {["Ubuntu 24.04", "Debian", "Fedora", "Arch Linux"].map(
+              {["Cyberpunk 2077", "Breaking Bad S01", "The Batman", "Frieren 1080p"].map(
                 (sample) => (
                   <button
                     key={sample}
@@ -1314,7 +1368,7 @@ export const SearchView = memo(function SearchView({
                       )}
                     </td>
 
-                    <td className="py-2.5 px-2 max-w-[440px]">
+                    <td className="py-2.5 px-2 w-full max-w-[440px] lg:max-w-[600px] xl:max-w-[780px] 2xl:max-w-none">
                       <div
                         dir="auto"
                         className="font-medium text-slate-100 truncate"
@@ -1397,7 +1451,7 @@ export const SearchView = memo(function SearchView({
                     </td>
 
                     <td
-                      className="py-2.5 px-2 text-slate-400 truncate max-w-[144px] hidden xl:table-cell"
+                      className="py-2.5 px-2 text-slate-400 truncate max-w-[150px] 2xl:max-w-[220px] hidden xl:table-cell"
                       title={item.source}
                     >
                       {item.source}
@@ -1495,6 +1549,28 @@ export const SearchView = memo(function SearchView({
           </>
         )}
       </div>
+
+      {/* Bottom Search Bar (qBittorrent-style Search plugins... shortcut) */}
+      {onOpenSearchPlugins && (
+        <div className="shrink-0 flex items-center justify-between gap-3 border-t border-[#D4BE98]/10 bg-[#151518] px-3.5 md:px-5 py-2 text-xs">
+          <div className="flex items-center gap-2 text-[11px] text-[#99896E] min-w-0 truncate">
+            <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#E78A4E] shrink-0" />
+            <span className="truncate tabular-nums">
+              {t("plugins.activeCount", {
+                count: engines.filter((e) => e.enabled).length,
+              })}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenSearchPlugins(false)}
+            className="db-press inline-flex items-center gap-1.5 rounded-lg border border-[#D4BE98]/18 bg-[#222226] hover:bg-[#2A2A2F] hover:border-[#E78A4E]/40 px-3 py-1.5 text-xs font-medium text-[#EAE0CC] cursor-pointer shrink-0"
+          >
+            <Puzzle className="h-3.5 w-3.5 text-[#E78A4E]" />
+            <span>{t("plugins.button")}</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 });

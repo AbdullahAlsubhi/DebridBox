@@ -435,3 +435,46 @@ export interface PlatformInfo {
   storage_permission_granted: boolean;
   notification_permission_granted: boolean;
 }
+
+export interface SearchPluginInfo {
+  id: string;
+  name: string;
+  version: string;
+  url: string;
+  source_url: string | null;
+  enabled: boolean;
+  categories: string[];
+  file_path: string;
+}
+
+export interface PythonRuntimeStatus {
+  available: boolean;
+  command: string | null;
+  version: string | null;
+  supported_platform: boolean;
+}
+
+export interface QbitImportCandidate {
+  id: string;
+  name: string;
+  version: string;
+  url: string;
+  file_path: string;
+  already_installed: boolean;
+}
+
+export interface PluginUpdateReport {
+  checked: number;
+  installed: string[];
+  updated: string[];
+  up_to_date: number;
+  skipped: string[];
+  errors: string[];
+}
+
+export interface LocalTorznabCandidate {
+  kind: string;
+  url: string;
+  suggested_torznab_url: string;
+  reachable: boolean;
+}
