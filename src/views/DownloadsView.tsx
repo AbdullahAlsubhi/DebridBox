@@ -1,0 +1,838 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowUpToLine,
+  CheckCircle2,
+  ClipboardCopy,
+  Download,
+  ExternalLink,
+  FileArchive,
+  FolderOpen,
+  Gauge,
+  Info,
+  Layers,
+  Pause,
+  Play,
+  Plus,
+  Power,
+  RotateCcw,
+  Subtitles,
+  Trash2,
+  WifiOff,
+  X,
+} from "lucide-react";
+import type {
+  DownloadStatus,
+  DownloadTask,
+  DownloadsSnapshot,
+  PowerAction,
+  SpeedUnit,
+} from "../types";
+import { api } from "../lib/api";
+import {
+  formatBytes,
+  formatEta,
+  formatSpeed,
+  providerAccent,
+  providerDisplayName,
+} from "../lib/format";
+import { DeleteFileModal } from "../components/DeleteFileModal";
+import { DownloadDetailsDrawer } from "../components/DownloadDetailsDrawer";
+import { PauseNoResumeModal } from "../components/PauseNoResumeModal";
+import { COUNT_DOWNLOADS, COUNT_ITEMS, formatPlural, useI18n, type TranslationKey } from "../lib/i18n";
+
+interface DownloadsViewProps {
+  snapshot: DownloadsSnapshot;
+  speedUnit: SpeedUnit;
+  isAndroid?: boolean;
+  powerAction: PowerAction;
+  onPowerActionChange: (action: PowerAction) => void;
+  onOpenQuickAdd: () => void;
+  onOpenSubtitles: (target: { videoPath: string; taskId: string | null; title: string }) => void;
+  onNotify: (type: "success" | "error" | "info", title: string, detail?: string) => void;
+}
+
+type DlFilter = "all" | "active" | "completed" | "failed";
+
+function statusColor(status: DownloadStatus) {
+  switch (status) {
+    case "downloading":
+      return "text-emerald-300 bg-emerald-500/15 border-emerald-500/30";
+    case "starting":
+    case "queued":
+      return "text-indigo-300 bg-indigo-500/15 border-indigo-500/30";
+    case "paused":
+      return "text-amber-300 bg-amber-500/15 border-amber-500/30";
+    case "completed":
+      return "text-cyan-300 bg-cyan-500/15 border-cyan-500/30";
+    case "failed":
+    case "cancelled":
+      return "text-rose-300 bg-rose-500/15 border-rose-500/30";
+  }
+}
+
+export const DownloadsView = memo(function DownloadsView({
+  snapshot,
+  speedUnit,
+  isAndroid = false,
+  powerAction,
+  onPowerActionChange,
+  onOpenQuickAdd,
+  onOpenSubtitles,
+  onNotify,
+}: DownloadsViewProps) {
+  const { lang, t } = useI18n();
+  const [filter, setFilter] = useState<DlFilter>("all");
+  const [deleteTarget, setDeleteTarget] = useState<DownloadTask | null>(null);
+  const [pauseWarnTarget, setPauseWarnTarget] = useState<DownloadTask | null>(null);
+  const [detailsTaskId, setDetailsTaskId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const speedHistoryRef = useRef<Map<string, number[]>>(new Map());
+
+  // Record lightweight 40-sample sparkline history per task without adding backend IPC overhead
+  useEffect(() => {
+    const map = speedHistoryRef.current;
+    const seen = new Set<string>();
+    for (const t of snapshot.tasks) {
+      seen.add(t.id);
+      if (t.status === "downloading" || t.status === "starting") {
+        const arr = map.get(t.id) ?? [];
+        const next = [...arr.slice(-39), t.speed_bytes_per_sec];
+        map.set(t.id, next);
+      }
+    }
+    for (const key of map.keys()) {
+      if (!seen.has(key)) map.delete(key);
+    }
+  }, [snapshot]);
+
+  // Register Android back-button handler while details drawer is open
+  useEffect(() => {
+    window.__debridboxCloseDetailsDrawer = () => {
+      if (detailsTaskId !== null) {
+        setDetailsTaskId(null);
+        return true;
+      }
+      return false;
+    };
+    window.__debridboxToggleDetailsDrawer = () => {
+      if (detailsTaskId !== null) {
+        setDetailsTaskId(null);
+      } else {
+        const pick = selectedId ?? snapshot.tasks[0]?.id ?? null;
+        if (pick) setDetailsTaskId(pick);
+      }
+    };
+    window.__debridboxToggleSelectedDownload = () => {
+      const target =
+        snapshot.tasks.find((t) => t.id === selectedId) ??
+        snapshot.tasks.find((t) => ["downloading", "starting", "queued", "paused"].includes(t.status));
+      if (!target) return;
+      if (["downloading", "starting", "queued"].includes(target.status)) {
+        api.pauseDownload(target.id).catch(() => {});
+      } else if (["paused", "failed", "cancelled"].includes(target.status)) {
+        api.resumeDownload(target.id).catch(() => {});
+      }
+    };
+    return () => {
+      delete window.__debridboxCloseDetailsDrawer;
+      delete window.__debridboxToggleDetailsDrawer;
+      delete window.__debridboxToggleSelectedDownload;
+    };
+  }, [detailsTaskId, selectedId, snapshot.tasks]);
+
+  const detailsTask = useMemo(
+    () => snapshot.tasks.find((t) => t.id === detailsTaskId) ?? null,
+    [snapshot.tasks, detailsTaskId]
+  );
+
+  const isVideoName = (name: string) =>
+    /\.(mkv|mp4|avi|mov|m4v|webm|ts|m2ts|wmv|flv)$/i.test(name);
+  const isArchiveName = (name: string) =>
+    /\.(zip|7z|rar|tar|tar\.gz|tgz|tar\.xz|tar\.zst)$/i.test(name);
+
+  const handleCopyDebugReport = useCallback(async () => {
+    try {
+      const report = await api.getDebugReport(false);
+      await api.copyText(report);
+      onNotify("success", t("toast.debugCopied"), t("toast.debugCopiedDetail"));
+    } catch (e) {
+      onNotify("error", t("toast.debugCopyFailed"), String(e));
+    }
+  }, [onNotify, t]);
+
+  const handleExtractArchive = useCallback(
+    async (task: DownloadTask) => {
+      onNotify("info", t("toast.extractingArchive"), task.name);
+      try {
+        const outDir = await api.extractDownloadArchive(task.id);
+        onNotify("success", t("toast.archiveExtracted"), outDir);
+      } catch (e) {
+        onNotify("error", t("toast.extractionFailed"), String(e));
+      }
+    },
+    [onNotify, t]
+  );
+
+  const handlePickLocalVideoSubs = async () => {
+    const file = await api.pickVideoFile();
+    if (!file) return;
+    const shortName = file.split(/[\\/]/).pop() || file;
+    onOpenSubtitles({ videoPath: file, taskId: null, title: shortName });
+  };
+
+  const filtered = useMemo(() => {
+    return snapshot.tasks.filter((t) => {
+      if (filter === "active")
+        return ["downloading", "starting", "queued", "paused"].includes(t.status);
+      if (filter === "completed") return t.status === "completed";
+      if (filter === "failed")
+        return t.status === "failed" || t.status === "cancelled";
+      return true;
+    });
+  }, [snapshot.tasks, filter]);
+
+  const completedCount = snapshot.tasks.filter(
+    (t) => t.status === "completed"
+  ).length;
+  const failedCount = snapshot.tasks.filter(
+    (t) => t.status === "failed" || t.status === "cancelled"
+  ).length;
+  const runningOrQueuedCount = snapshot.tasks.filter((t) =>
+    ["downloading", "starting", "queued"].includes(t.status)
+  ).length;
+  const resumableCount = snapshot.tasks.filter((t) =>
+    ["paused", "failed", "cancelled"].includes(t.status)
+  ).length;
+
+  const wrap = async (fn: () => Promise<unknown>, errTitle: string) => {
+    try {
+      await fn();
+    } catch (e) {
+      onNotify("error", errTitle, String(e));
+    }
+  };
+
+  return (
+    <div className="flex flex-col h-full overflow-hidden">
+      {/* Header */}
+      <div className="shrink-0 border-b border-white/[0.07] bg-[#0e121b] px-3.5 md:px-5 py-3.5 md:py-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-sm md:text-base font-semibold text-white">
+              {isAndroid ? t("downloads.titleMobile") : t("downloads.titleDesktop")}
+            </h2>
+            <div className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-300 tabular-nums">
+              <Gauge className="h-3.5 w-3.5" />
+              <span dir="ltr">{formatSpeed(snapshot.total_speed_bytes_per_sec, speedUnit)}</span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {resumableCount > 0 && (
+              <button
+                onClick={() =>
+                  wrap(async () => {
+                    const n = await api.resumeAllDownloads();
+                    if (n > 0) {
+                      const lbl = formatPlural(lang, n, COUNT_DOWNLOADS);
+                      onNotify("success", t("toast.startedItems", { items: lbl }));
+                    }
+                  }, t("toast.startAllDlFailed"))
+                }
+                title={t("downloads.startAllTitle")}
+                className="db-press min-h-[38px] md:min-h-0 inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 px-3 py-1.5 text-xs font-semibold text-emerald-200 cursor-pointer"
+              >
+                <Play className="h-3.5 w-3.5" />
+                <span>{t("downloads.startAllCount", { count: resumableCount })}</span>
+              </button>
+            )}
+            {runningOrQueuedCount > 0 && (
+              <button
+                onClick={() =>
+                  wrap(async () => {
+                    const n = await api.pauseAllDownloads();
+                    if (n > 0) {
+                      const lbl = formatPlural(lang, n, COUNT_DOWNLOADS);
+                      onNotify("info", t("toast.stoppedItemsSaved", { items: lbl }));
+                    }
+                  }, t("toast.stopAllDlFailed"))
+                }
+                title={t("downloads.stopAllTitle")}
+                className="db-press min-h-[38px] md:min-h-0 inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-1.5 text-xs font-semibold text-amber-200 cursor-pointer"
+              >
+                <Pause className="h-3.5 w-3.5" />
+                <span>{t("downloads.stopAllCount", { count: runningOrQueuedCount })}</span>
+              </button>
+            )}
+            {!isAndroid && (
+              <button
+                onClick={handlePickLocalVideoSubs}
+                title={t("downloads.subsLocalVideoTitle")}
+                className="db-press inline-flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-1.5 text-xs font-medium text-amber-200 cursor-pointer"
+              >
+                <Subtitles className="h-3.5 w-3.5" />
+                <span>{t("downloads.subsLocalVideo")}</span>
+              </button>
+            )}
+            <button
+              onClick={onOpenQuickAdd}
+              className="db-press min-h-[38px] md:min-h-0 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{isAndroid ? t("downloads.addUrl") : t("downloads.addDirectUrl")}</span>
+            </button>
+            {completedCount > 0 && (
+              <button
+                onClick={() =>
+                  wrap(async () => {
+                    const n = await api.clearCompletedDownloads();
+                    const lbl = formatPlural(lang, n, COUNT_ITEMS);
+                    onNotify("info", t("toast.clearedItems", { items: lbl }));
+                  }, t("toast.clearCompletedFailed"))
+                }
+                className="min-h-[38px] md:min-h-0 inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07] px-3 py-1.5 text-xs font-medium text-slate-300 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{t("common.clear")}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Filter Tabs + Post-Download Power Action (Desktop Only) */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full">
+            {[
+              { id: "all" as const, label: t("downloads.tab.all", { count: snapshot.tasks.length }) },
+              {
+                id: "active" as const,
+                label: t("downloads.tab.active", {
+                  count: snapshot.tasks.length - completedCount - failedCount,
+                }),
+              },
+              { id: "completed" as const, label: t("downloads.tab.done", { count: completedCount }) },
+              { id: "failed" as const, label: t("downloads.tab.failed", { count: failedCount }) },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => setFilter(tab.id)}
+                className={`min-h-[34px] md:min-h-0 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer shrink-0 ${
+                  filter === tab.id
+                    ? "bg-indigo-500/20 text-indigo-300 border border-indigo-500/35"
+                    : "text-slate-400 hover:text-slate-200 hover:bg-white/[0.04] border border-transparent"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {!isAndroid && (
+            <div
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs ${
+                powerAction !== "none"
+                  ? "border-amber-500/45 bg-amber-500/15 text-amber-200"
+                  : "border-white/[0.08] bg-[#0b0e14] text-slate-400"
+              }`}
+            >
+              <Power className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline text-[11px]">{t("downloads.whenDone")}</span>
+              <select
+                value={powerAction}
+                onChange={(e) => onPowerActionChange(e.target.value as PowerAction)}
+                title={t("downloads.whenDoneTitle")}
+                className="bg-transparent text-xs font-medium text-slate-100 focus:outline-none cursor-pointer"
+              >
+                <option value="none" className="bg-[#111622]">
+                  {t("downloads.power.none")}
+                </option>
+                <option value="sleep" className="bg-[#111622]">
+                  {t("downloads.power.sleep")}
+                </option>
+                <option value="shutdown" className="bg-[#111622]">
+                  {t("downloads.power.shutdown")}
+                </option>
+              </select>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Downloads List */}
+      <div className="flex-1 overflow-y-auto p-3.5 md:p-5 space-y-3">
+        {filtered.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center text-center p-8">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white/[0.04] border border-white/[0.07] mb-3">
+              <Download className="h-6 w-6 text-slate-500" />
+            </div>
+            <h3 className="text-sm font-medium text-slate-300">
+              {t("downloads.emptyTitle")}
+            </h3>
+            <p className="mt-1 max-w-sm text-xs text-slate-500">
+              {isAndroid ? t("downloads.emptyMobile") : t("downloads.emptyDesktop")}
+            </p>
+          </div>
+        ) : (
+          filtered.map((task) => (
+            <DownloadCard
+              key={task.id}
+              task={task}
+              selected={selectedId === task.id}
+              onSelect={() => setSelectedId(task.id)}
+              speedUnit={speedUnit}
+              isAndroid={isAndroid}
+              isVideo={isVideoName(task.name)}
+              isArchive={isArchiveName(task.name)}
+              onOpenDetails={() => {
+                setSelectedId(task.id);
+                setDetailsTaskId(task.id);
+              }}
+              onExtract={() => handleExtractArchive(task)}
+              onCopyDebug={handleCopyDebugReport}
+              onOpenSubs={() =>
+                onOpenSubtitles({
+                  videoPath: task.file_path,
+                  taskId: task.id,
+                  title: task.name,
+                })
+              }
+              onPause={() => {
+                if (
+                  !task.supports_range &&
+                  task.status === "downloading" &&
+                  task.downloaded_bytes > 0
+                ) {
+                  setPauseWarnTarget(task);
+                } else {
+                  wrap(() => api.pauseDownload(task.id), t("toast.pauseFailed"));
+                }
+              }}
+              onResume={() => wrap(() => api.resumeDownload(task.id), t("toast.resumeFailed"))}
+              onMoveToTop={() =>
+                wrap(async () => {
+                  await api.moveDownloadToTop(task.id);
+                  onNotify("info", t("toast.movedToTop"), task.name);
+                }, t("toast.moveToTopFailed"))
+              }
+              onRemoveList={() =>
+                wrap(() => api.removeDownload(task.id, false), t("toast.removeFailed"))
+              }
+              onDeleteFromDevice={() => setDeleteTarget(task)}
+              onOpenFile={() =>
+                wrap(() => api.openFilePath(task.file_path), t("toast.openFileFailed"))
+              }
+              onRevealFolder={() =>
+                wrap(() => api.revealInFolder(task.file_path), t("toast.openFolderFailed"))
+              }
+            />
+          ))
+        )}
+      </div>
+
+      <DownloadDetailsDrawer
+        task={detailsTask}
+        speedHistory={detailsTask ? speedHistoryRef.current.get(detailsTask.id) ?? [] : []}
+        speedUnit={speedUnit}
+        onClose={() => setDetailsTaskId(null)}
+        onExtract={handleExtractArchive}
+        onCopyDebugReport={handleCopyDebugReport}
+        onNotify={onNotify}
+      />
+
+      <DeleteFileModal
+        task={deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        onDeleteFromDevice={async (tItem) => {
+          try {
+            await api.removeDownload(tItem.id, true);
+            onNotify("success", t("toast.deletedFromDevice"), tItem.name);
+          } catch (e) {
+            onNotify("error", t("toast.deleteFileFailed"), String(e));
+            throw e;
+          }
+        }}
+        onRemoveFromListOnly={async (tItem) => {
+          try {
+            await api.removeDownload(tItem.id, false);
+            onNotify("info", t("toast.removedFromList"), tItem.name);
+          } catch (e) {
+            onNotify("error", t("toast.removeFailed"), String(e));
+            throw e;
+          }
+        }}
+      />
+
+      <PauseNoResumeModal
+        task={pauseWarnTarget}
+        onKeepDownloading={() => setPauseWarnTarget(null)}
+        onConfirmPause={(tItem) => {
+          setPauseWarnTarget(null);
+          wrap(() => api.pauseDownload(tItem.id), t("toast.pauseFailed"));
+        }}
+      />
+    </div>
+  );
+});
+
+interface DownloadCardProps {
+  task: DownloadTask;
+  selected?: boolean;
+  onSelect?: () => void;
+  speedUnit: SpeedUnit;
+  isAndroid: boolean;
+  isVideo: boolean;
+  isArchive: boolean;
+  onOpenDetails: () => void;
+  onExtract: () => void;
+  onCopyDebug: () => void;
+  onOpenSubs: () => void;
+  onPause: () => void;
+  onResume: () => void;
+  onMoveToTop: () => void;
+  onRemoveList: () => void;
+  onDeleteFromDevice: () => void;
+  onOpenFile: () => void;
+  onRevealFolder: () => void;
+}
+
+const DownloadCard = memo(function DownloadCard({
+  task,
+  selected = false,
+  onSelect,
+  speedUnit,
+  isAndroid,
+  isVideo,
+  isArchive,
+  onOpenDetails,
+  onExtract,
+  onCopyDebug,
+  onOpenSubs,
+  onPause,
+  onResume,
+  onMoveToTop,
+  onRemoveList,
+  onDeleteFromDevice,
+  onOpenFile,
+  onRevealFolder,
+}: DownloadCardProps) {
+  const { t } = useI18n();
+  const pct =
+    task.total_bytes > 0
+      ? Math.min(100, (task.downloaded_bytes / task.total_bytes) * 100)
+      : task.status === "completed"
+      ? 100
+      : 0;
+
+  const isRunning =
+    task.status === "downloading" ||
+    task.status === "starting" ||
+    task.status === "queued";
+
+  const statusLabel = task.waiting_for_network
+    ? t("downloads.status.waitingNetwork")
+    : t(`downloads.status.${task.status}` as TranslationKey);
+
+  return (
+    <div
+      onClick={onSelect}
+      className={`rounded-xl border bg-[#111622] px-4 py-3.5 space-y-3 transition-colors duration-150 ${
+        selected ? "border-[#E78A4E]/45" : "border-white/[0.07] hover:border-[#D4BE98]/20"
+      }`}
+    >
+      {/* Row 1: Filename + Badges + Actions */}
+      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5 sm:gap-3">
+        <div className="min-w-0 flex-1 w-full">
+          <div className="flex items-center gap-2">
+            {task.status === "completed" && (
+              <CheckCircle2 className="h-4 w-4 text-cyan-400 shrink-0" />
+            )}
+            <button
+              type="button"
+              dir="auto"
+              onClick={onOpenDetails}
+              className="text-start text-sm font-medium text-white hover:text-indigo-200 truncate cursor-pointer"
+              title={t("downloads.inspectTitle")}
+            >
+              {task.name}
+            </button>
+          </div>
+
+          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] tabular-nums">
+            <span
+              className={`rounded border px-1.5 py-0.5 font-semibold uppercase tracking-wide text-[10px] ${statusColor(
+                task.status
+              )}`}
+            >
+              {statusLabel}
+            </span>
+
+            {task.waiting_for_network && (
+              <span className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                <WifiOff className="h-3 w-3 text-amber-400 animate-pulse" />
+                {t("downloads.autoResuming")}
+              </span>
+            )}
+
+            {task.source_provider && (
+              <span
+                dir="ltr"
+                className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${providerAccent(
+                  task.source_provider
+                )}`}
+              >
+                {providerDisplayName(task.source_provider)}
+              </span>
+            )}
+
+            <span className="inline-flex items-center gap-1 text-slate-400">
+              <Layers className="h-3 w-3 text-indigo-400" />
+              {task.supports_range && task.segments.length > 1
+                ? t("downloads.parallel", { count: task.segments.length })
+                : t("downloads.singleStream")}
+            </span>
+
+            {!task.supports_range &&
+              (task.status === "downloading" || task.status === "paused") &&
+              (task.total_bytes > 0 || task.downloaded_bytes > 0) && (
+                <span
+                  title={t("downloads.noResumeBadgeTitle")}
+                  className="inline-flex items-center rounded border border-[#E78A4E]/35 bg-[#E78A4E]/12 px-1.5 py-0.5 text-[10px] font-medium text-[#E78A4E]"
+                >
+                  {t("downloads.noResumeBadge")}
+                </span>
+              )}
+
+            <span dir="ltr" className="text-slate-300">
+              {formatBytes(task.downloaded_bytes)}
+              {task.total_bytes > 0 && ` / ${formatBytes(task.total_bytes)}`}
+            </span>
+
+            {task.status === "downloading" && (
+              <>
+                <span dir="ltr" className="text-emerald-300 font-semibold">
+                  {formatSpeed(task.speed_bytes_per_sec, speedUnit)}
+                </span>
+                <span className="text-slate-400">
+                  {t("common.eta", { time: formatEta(task.eta_seconds) })}
+                </span>
+              </>
+            )}
+
+            {task.subtitle_summary && (
+              <span className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                <Subtitles className="h-3 w-3 text-amber-400" />
+                {task.subtitle_summary}
+              </span>
+            )}
+
+            {task.extract_summary && (
+              <span className="inline-flex items-center gap-1 rounded border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium text-indigo-200">
+                <FileArchive className="h-3 w-3 text-indigo-400" />
+                {task.extract_summary}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Action buttons */}
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-1 shrink-0">
+          {task.status === "queued" && (
+            <button
+              onClick={onMoveToTop}
+              title={t("downloads.moveToTopTitle")}
+              className="rounded-lg border border-indigo-500/30 bg-indigo-500/15 hover:bg-indigo-500/25 p-1.5 text-indigo-300 cursor-pointer"
+            >
+              <ArrowUpToLine className="h-3.5 w-3.5" />
+            </button>
+          )}
+
+          {isRunning && (
+            <button
+              onClick={onPause}
+              title={
+                !task.supports_range && task.status === "downloading" && task.downloaded_bytes > 0
+                  ? t("downloads.pauseNoResumeTitle")
+                  : t("downloads.pauseTitle")
+              }
+              className="rounded-lg border border-white/[0.08] bg-white/[0.04] hover:bg-amber-500/20 hover:text-amber-300 p-1.5 text-slate-300 cursor-pointer"
+            >
+              <Pause className="h-3.5 w-3.5" />
+            </button>
+          )}
+
+          {(task.status === "paused" ||
+            task.status === "failed" ||
+            task.status === "cancelled") && (
+            <button
+              onClick={onResume}
+              title={
+                task.status === "paused"
+                  ? task.supports_range
+                    ? t("downloads.resumeTitle")
+                    : t("downloads.restartFromZeroTitle")
+                  : t("downloads.retryTitle")
+              }
+              className="rounded-lg border border-emerald-500/30 bg-emerald-500/15 hover:bg-emerald-500/25 p-1.5 text-emerald-300 cursor-pointer"
+            >
+              {task.status === "paused" ? (
+                <Play className="h-3.5 w-3.5" />
+              ) : (
+                <RotateCcw className="h-3.5 w-3.5" />
+              )}
+            </button>
+          )}
+
+          {task.status === "completed" && isVideo && (
+            <button
+              onClick={onOpenSubs}
+              title={t("downloads.subsAndSyncTitle")}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/15 hover:bg-amber-500/25 px-2.5 py-1.5 text-xs font-medium text-amber-200 cursor-pointer"
+            >
+              <Subtitles className="h-3.5 w-3.5" />
+              <span>{t("downloads.subsAndSync")}</span>
+            </button>
+          )}
+
+          {task.status === "completed" && isArchive && (
+            <button
+              onClick={onExtract}
+              title={t("downloads.extractTitle")}
+              className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/35 bg-indigo-500/15 hover:bg-indigo-500/25 px-2.5 py-1.5 text-xs font-medium text-indigo-200 cursor-pointer"
+            >
+              <FileArchive className="h-3.5 w-3.5" />
+              <span>{t("downloads.extract")}</span>
+            </button>
+          )}
+
+          <button
+            onClick={onOpenDetails}
+            title={t("downloads.detailsTitle")}
+            className="rounded-lg p-1.5 text-slate-400 hover:text-indigo-200 hover:bg-white/[0.07] cursor-pointer"
+          >
+            <Info className="h-3.5 w-3.5" />
+          </button>
+
+          {task.status === "completed" && (
+            <button
+              onClick={onOpenFile}
+              title={isAndroid ? t("downloads.openAndroidTitle") : t("home.openFile")}
+              className="min-h-[36px] md:min-h-0 inline-flex items-center gap-1 rounded-lg bg-cyan-600/80 hover:bg-cyan-500 px-2.5 py-1.5 text-xs font-medium text-white cursor-pointer"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span>{isAndroid ? t("common.openWith") : t("common.open")}</span>
+            </button>
+          )}
+
+          <button
+            onClick={onRevealFolder}
+            title={t("downloads.showInFolder")}
+            className="rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.07] cursor-pointer"
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            onClick={onRemoveList}
+            title={t("downloads.removeListTitle")}
+            className="rounded-lg p-1.5 text-slate-500 hover:text-slate-200 hover:bg-white/[0.07] cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            onClick={onDeleteFromDevice}
+            title={t("downloads.deletePermTitle")}
+            className="rounded-lg p-1.5 text-slate-500 hover:text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Row 2: Overall Progress + Live Multi-Segment Bar (GPU scaleX transform = zero reflow!) */}
+      <div className="space-y-1.5">
+        <div className="flex items-center gap-3">
+          <div className="flex-1 h-2 rounded-full bg-white/[0.07] overflow-hidden">
+            {task.status === "starting" && pct < 1 ? (
+              <div className="h-full w-full rounded-full bg-[#E78A4E] db-bar-indeterminate" />
+            ) : (
+              <div
+                className={`h-full w-full ltr:origin-left rtl:origin-right rounded-full transition-transform duration-200 ${
+                  task.status === "downloading" ? "will-change-transform " : ""
+                }${
+                  task.status === "completed"
+                    ? "bg-[#D4BE98]"
+                    : task.status === "failed" || task.status === "cancelled"
+                    ? "bg-[#D86F5B]"
+                    : task.status === "paused"
+                    ? "bg-[#D4BE98]/55"
+                    : "bg-[#E78A4E]"
+                }`}
+                style={{ transform: `scaleX(${Math.max(0, Math.min(1, pct / 100))})` }}
+              />
+            )}
+          </div>
+          <span className="text-xs font-semibold text-slate-200 tabular-nums w-12 text-end">
+            <span dir="ltr">{pct.toFixed(1)}%</span>
+          </span>
+        </div>
+
+        {/* Multi-segment visualizer (IDM / MDM style) */}
+        {task.segments.length > 1 && task.status !== "completed" && (
+          <div
+            className="grid gap-1"
+            style={{
+              gridTemplateColumns: `repeat(${task.segments.length}, minmax(0, 1fr))`,
+            }}
+          >
+            {task.segments.map((seg) => {
+              const segTotal = seg.end >= seg.start ? seg.end - seg.start + 1 : 1;
+              const segFrac = seg.done
+                ? 1
+                : Math.max(0, Math.min(1, seg.downloaded / segTotal));
+              return (
+                <div
+                  key={seg.index}
+                  title={t("downloads.chunkTooltip", {
+                    index: seg.index + 1,
+                    pct: (segFrac * 100).toFixed(0),
+                  })}
+                  className="h-1 rounded-full bg-white/[0.06] overflow-hidden"
+                >
+                  <div
+                    className={`h-full w-full ltr:origin-left rtl:origin-right transition-transform duration-200 ${
+                      seg.done ? "bg-emerald-400" : "bg-indigo-400"
+                    }`}
+                    style={{ transform: `scaleX(${segFrac})` }}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {task.error && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-[11px] ${
+            task.waiting_for_network
+              ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
+              : "border-rose-500/25 bg-rose-500/10 text-rose-300"
+          }`}
+        >
+          <span dir="auto" className="min-w-0 break-words">{task.error}</span>
+          {task.status === "failed" && (
+            <button
+              type="button"
+              onClick={onCopyDebug}
+              className="inline-flex items-center gap-1 rounded border border-rose-400/35 bg-rose-500/15 hover:bg-rose-500/25 px-2 py-0.5 text-[10px] font-semibold text-rose-100 cursor-pointer shrink-0"
+            >
+              <ClipboardCopy className="h-3 w-3" />
+              <span>{t("downloads.copyDebugInfo")}</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});

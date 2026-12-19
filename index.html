@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en" dir="ltr" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#1B1B1E" />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <title>DebridBox — Debrid Search &amp; Download Manager</title>
+    <script>
+      try {
+        var r = document.documentElement;
+        var sl = localStorage.getItem("debridbox_lang");
+        if (sl && /^(en|ar|es|ru|fr|de|pt|tr)$/.test(sl)) {
+          r.lang = sl;
+          r.dir = sl === "ar" ? "rtl" : "ltr";
+        }
+        if (localStorage.getItem("debridbox_theme") === "oled") {
+          r.setAttribute("data-theme", "oled");
+          var m = document.querySelector('meta[name="theme-color"]');
+          if (m) m.setAttribute("content", "#000000");
+        }
+      } catch (e) {}
+    </script>
+    <style>
+      #boot-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background-color: #1b1b1e;
+        opacity: 1;
+        transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      #boot-splash.is-done {
+        opacity: 0;
+        pointer-events: none;
+      }
+      [data-theme="oled"] #boot-splash {
+        background-color: #000000;
+      }
+      #boot-splash img {
+        width: 56px;
+        height: 56px;
+        object-fit: contain;
+        user-select: none;
+        -webkit-user-drag: none;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #boot-splash {
+          transition: none;
+        }
+        #boot-splash .splash-anim {
+          display: none;
+        }
+        #boot-splash .splash-static {
+          display: block;
+        }
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        #boot-splash .splash-static {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body class="bg-[#1B1B1E] text-[#EAE0CC] antialiased selection:bg-[#E78A4E]/30 selection:text-[#EAE0CC]">
+    <div id="boot-splash" aria-hidden="true">
+      <img class="splash-anim" src="/src/assets/logo-loading.webp" alt="" width="56" height="56" />
+      <img class="splash-static" src="/src/assets/logo.png" alt="" width="56" height="56" />
+    </div>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

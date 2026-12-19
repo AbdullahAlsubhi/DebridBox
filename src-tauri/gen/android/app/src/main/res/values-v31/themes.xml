@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.debridbox" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/debridbox_bg</item>
+        <item name="android:colorBackground">@color/debridbox_bg</item>
+        <item name="android:statusBarColor">@color/debridbox_surface</item>
+        <item name="android:navigationBarColor">@color/debridbox_surface</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowSplashScreenBackground">@color/debridbox_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_logo</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
+    </style>
+</resources>

@@ -1,0 +1,676 @@
+@import "tailwindcss";
+
+/*
+ * DebridBox v0.7.0 — Strict 3-Color Design System
+ *   Background : Matte Graphite (#1B1B1E)  [optional True OLED Black #000000]
+ *   Primary    : Warm Sand      (#D4BE98)
+ *   Accent     : Warm Copper    (#E78A4E)
+ *
+ * Every legacy Tailwind color family referenced in components is mapped directly
+ * onto these three colors (plus a restrained terracotta for destructive/error states
+ * derived directly from Warm Copper) so there are zero stray rainbow hues anywhere.
+ */
+@theme {
+  /* Warm Sand primary foreground ramp */
+  --color-white: #eae0cc;
+  --color-slate-50: #f3ecdd;
+  --color-slate-100: #eae0cc;
+  --color-slate-200: #d4be98;
+  --color-slate-300: #bfa984;
+  --color-slate-400: #99896e;
+  --color-slate-500: #766a56;
+  --color-slate-600: #564e41;
+  --color-slate-700: #3a3733;
+  --color-slate-800: #28282c;
+  --color-slate-900: #1b1b1e;
+  --color-slate-950: #131316;
+
+  /* Warm Copper hero accent (CTAs, active nav, active downloads, focus, cached flash) */
+  --color-indigo-50: #fdf1e8;
+  --color-indigo-100: #f9dfc9;
+  --color-indigo-200: #f3c29d;
+  --color-indigo-300: #eda472;
+  --color-indigo-400: #e78a4e;
+  --color-indigo-500: #e78a4e;
+  --color-indigo-600: #e78a4e;
+  --color-indigo-700: #cf763c;
+  --color-indigo-800: #9c562a;
+  --color-indigo-900: #5c3319;
+  --color-indigo-950: #381e0f;
+
+  --color-emerald-50: #fdf1e8;
+  --color-emerald-100: #f9dfc9;
+  --color-emerald-200: #f3c29d;
+  --color-emerald-300: #eda472;
+  --color-emerald-400: #e78a4e;
+  --color-emerald-500: #e78a4e;
+  --color-emerald-600: #e78a4e;
+  --color-emerald-700: #cf763c;
+  --color-emerald-800: #9c562a;
+  --color-emerald-900: #5c3319;
+  --color-emerald-950: #2e1b10;
+
+  --color-orange-100: #f9dfc9;
+  --color-orange-200: #f3c29d;
+  --color-orange-300: #eda472;
+  --color-orange-400: #e78a4e;
+  --color-orange-500: #e78a4e;
+  --color-orange-600: #cf763c;
+  --color-orange-700: #b26230;
+  --color-orange-950: #2e1b10;
+
+  /* Warm Sand secondary / metadata / status ramp (eliminates cyan/sky/amber/violet/pink/teal/fuchsia) */
+  --color-amber-100: #f2ead9;
+  --color-amber-200: #e4d4b5;
+  --color-amber-300: #d4be98;
+  --color-amber-400: #c8b087;
+  --color-amber-500: #d4be98;
+  --color-amber-600: #bfa67c;
+  --color-amber-700: #9c8660;
+  --color-amber-900: #4a4030;
+  --color-amber-950: #2b251c;
+
+  --color-cyan-100: #f2ead9;
+  --color-cyan-200: #e4d4b5;
+  --color-cyan-300: #d4be98;
+  --color-cyan-400: #c8b087;
+  --color-cyan-500: #d4be98;
+  --color-cyan-600: #bfa67c;
+  --color-cyan-700: #9c8660;
+  --color-cyan-950: #2b251c;
+
+  --color-sky-100: #f2ead9;
+  --color-sky-200: #e4d4b5;
+  --color-sky-300: #d4be98;
+  --color-sky-400: #c8b087;
+  --color-sky-500: #d4be98;
+  --color-sky-600: #bfa67c;
+  --color-sky-700: #9c8660;
+
+  --color-teal-100: #f2ead9;
+  --color-teal-200: #e4d4b5;
+  --color-teal-300: #d4be98;
+  --color-teal-400: #c8b087;
+  --color-teal-500: #d4be98;
+  --color-teal-600: #bfa67c;
+
+  --color-violet-100: #f2ead9;
+  --color-violet-200: #e4d4b5;
+  --color-violet-300: #d4be98;
+  --color-violet-400: #c8b087;
+  --color-violet-500: #d4be98;
+  --color-violet-600: #bfa67c;
+
+  --color-fuchsia-100: #f2ead9;
+  --color-fuchsia-200: #e4d4b5;
+  --color-fuchsia-300: #d4be98;
+  --color-fuchsia-400: #c8b087;
+  --color-fuchsia-500: #d4be98;
+  --color-fuchsia-600: #bfa67c;
+
+  --color-pink-100: #f2ead9;
+  --color-pink-200: #e4d4b5;
+  --color-pink-300: #d4be98;
+  --color-pink-400: #c8b087;
+  --color-pink-500: #d4be98;
+  --color-pink-600: #bfa67c;
+
+  /* Harmonized muted terracotta strictly for destructive / error states */
+  --color-rose-100: #f6dad4;
+  --color-rose-200: #ebb8ad;
+  --color-rose-300: #df9485;
+  --color-rose-400: #d86f5b;
+  --color-rose-500: #d86f5b;
+  --color-rose-600: #c9624f;
+  --color-rose-700: #a84d3c;
+  --color-rose-900: #4d231c;
+  --color-rose-950: #2e1511;
+}
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-base: #1b1b1e;
+  --bg-sidebar: #151518;
+  --bg-footer: #141417;
+  --bg-card: #222226;
+  --bg-card-alt: #18181b;
+  --bg-elevated: #2a2a2f;
+  --bg-input: #161619;
+  --bg-sticky: rgba(21, 21, 24, 0.96);
+  --border-hairline: rgba(212, 190, 152, 0.1);
+  --border-strong: rgba(212, 190, 152, 0.18);
+  --fg-primary: #eae0cc;
+  --fg-sand: #d4be98;
+  --fg-muted: #99896e;
+  --accent-copper: #e78a4e;
+  --accent-copper-hover: #f09b63;
+}
+
+[data-theme="oled"] {
+  color-scheme: dark;
+  --bg-base: #000000;
+  --bg-sidebar: #000000;
+  --bg-footer: #000000;
+  --bg-card: #09090b;
+  --bg-card-alt: #000000;
+  --bg-elevated: #121215;
+  --bg-input: #000000;
+  --bg-sticky: rgba(0, 0, 0, 0.97);
+  --border-hairline: rgba(212, 190, 152, 0.14);
+  --border-strong: rgba(212, 190, 152, 0.24);
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: "Inter", "Segoe UI Variable", "Segoe UI", "Noto Sans Arabic", "Tahoma", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    background-color: var(--bg-base);
+    color: var(--fg-primary);
+  }
+}
+
+/* Map legacy dark-slate hex utilities cleanly onto Matte Graphite (and OLED when selected) */
+.bg-\[\#0b0e14\] {
+  background-color: var(--bg-base) !important;
+}
+.bg-\[\#0e121b\],
+.bg-\[\#0e121b\]\/95,
+.bg-\[\#0f1420\],
+.bg-\[\#101521\] {
+  background-color: var(--bg-sidebar) !important;
+}
+.bg-\[\#101521\]\/95 {
+  background-color: var(--bg-sticky) !important;
+}
+.bg-\[\#0b0e16\],
+.bg-\[\#0d111a\],
+.bg-\[\#0c1018\] {
+  background-color: var(--bg-card-alt) !important;
+}
+.bg-\[\#0b0e16\]\/80 {
+  background-color: color-mix(in srgb, var(--bg-card-alt) 85%, transparent) !important;
+}
+.bg-\[\#111622\],
+.bg-\[\#121726\],
+.bg-\[\#121726\]\/95,
+.bg-\[\#141926\] {
+  background-color: var(--bg-card) !important;
+}
+.bg-\[\#141a27\] {
+  background-color: var(--bg-elevated) !important;
+}
+.bg-\[\#0f1d1b\],
+.bg-\[\#0f1d1b\]\/95 {
+  background-color: color-mix(in srgb, var(--bg-card) 92%, #e78a4e 8%) !important;
+}
+.bg-\[\#1f1016\],
+.bg-\[\#1f1016\]\/95 {
+  background-color: color-mix(in srgb, var(--bg-card) 90%, #d86f5b 10%) !important;
+}
+
+/* Explicit Matte Graphite utility helpers also adapt seamlessly to OLED */
+[data-theme="oled"] .bg-\[\#1B1B1E\],
+[data-theme="oled"] .bg-\[\#151518\],
+[data-theme="oled"] .bg-\[\#141417\],
+[data-theme="oled"] .bg-\[\#161619\],
+[data-theme="oled"] .bg-\[\#18181b\],
+[data-theme="oled"] .bg-\[\#18181B\] {
+  background-color: #000000 !important;
+}
+[data-theme="oled"] .bg-\[\#222226\] {
+  background-color: #09090b !important;
+}
+[data-theme="oled"] .bg-\[\#2A2A2F\] {
+  background-color: #131316 !important;
+}
+
+/* Warm Sand hairline borders across both Matte Graphite & OLED */
+.border-white\/\[0\.06\],
+.border-white\/\[0\.07\],
+.border-white\/\[0\.08\] {
+  border-color: var(--border-hairline) !important;
+}
+.border-white\/\[0\.09\],
+.border-white\/\[0\.1\],
+.border-white\/\[0\.12\] {
+  border-color: var(--border-strong) !important;
+}
+.divide-white\/\[0\.04\] > :not(:last-child),
+.divide-white\/\[0\.05\] > :not(:last-child) {
+  border-color: var(--border-hairline) !important;
+}
+
+/* Crisp dark ink on every solid Warm Copper / Warm Sand / Terracotta CTA button & badge */
+.bg-indigo-600,
+.bg-indigo-600\/80,
+.bg-indigo-600\/90,
+.bg-indigo-500,
+.bg-emerald-600,
+.bg-emerald-600\/80,
+.bg-emerald-600\/90,
+.bg-emerald-500,
+.bg-cyan-600,
+.bg-cyan-600\/80,
+.bg-cyan-500,
+.bg-amber-600,
+.bg-amber-500,
+.bg-sky-600,
+.bg-rose-600,
+.bg-rose-600\/80,
+.bg-rose-500 {
+  color: #1b1b1e !important;
+}
+
+.bg-indigo-600:hover,
+.bg-indigo-500:hover,
+.bg-emerald-600:hover,
+.bg-emerald-500:hover {
+  background-color: var(--accent-copper-hover) !important;
+}
+
+.bg-indigo-600:active,
+.bg-indigo-500:active {
+  background-color: #cf763c !important;
+}
+
+/* Keep solid-CTA hover text dark on buttons that had `hover:bg-indigo-500` */
+.hover\:bg-indigo-500:hover,
+.hover\:bg-indigo-600:hover,
+.hover\:bg-emerald-500:hover,
+.hover\:bg-emerald-600:hover,
+.hover\:bg-rose-500:hover,
+.hover\:bg-rose-600:hover {
+  color: #1b1b1e !important;
+}
+
+/* Strip glowing shadows for a crisp flat matte surface aesthetic */
+[class*="shadow-indigo-"],
+[class*="shadow-cyan-"],
+[class*="shadow-emerald-"] {
+  --tw-shadow: 0 0 #0000 !important;
+  box-shadow: none !important;
+}
+
+/* Ensure <select> dropdown menus inherit matte background cleanly on Windows */
+select option {
+  background-color: var(--bg-card);
+  color: var(--fg-primary);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Skips layout & paint for off-screen mobile search/cloud cards to keep weak phones at 60/120fps */
+.touch-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 136px;
+}
+
+/* Subtle, restrained motion system (GPU-composited transform & opacity only) */
+:root {
+  --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes db-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes db-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes db-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--db-modal-y, 8px)) scale(var(--db-modal-scale, 0.985));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes db-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes db-drawer-in-rtl {
+  from {
+    opacity: 0;
+    transform: translateX(-20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes db-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes db-banner-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes db-dropdown-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes db-pill-y {
+  from {
+    opacity: 0;
+    transform: scaleY(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@keyframes db-pill-x {
+  from {
+    opacity: 0;
+    transform: scaleX(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes db-indeterminate {
+  0% {
+    transform: translateX(-35%) scaleX(0.35);
+  }
+  50% {
+    transform: translateX(25%) scaleX(0.55);
+  }
+  100% {
+    transform: translateX(100%) scaleX(0.35);
+  }
+}
+
+@keyframes db-indeterminate-rtl {
+  0% {
+    transform: translateX(35%) scaleX(0.35);
+  }
+  50% {
+    transform: translateX(-25%) scaleX(0.55);
+  }
+  100% {
+    transform: translateX(-100%) scaleX(0.35);
+  }
+}
+
+@keyframes db-loader-breathe {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+.db-view-enter {
+  animation: db-view-in 175ms var(--ease-out-expo) both;
+}
+
+.db-backdrop-enter {
+  animation: db-fade-in 150ms ease-out both;
+}
+
+.db-modal-enter {
+  animation: db-modal-in 195ms var(--ease-out-expo) both;
+}
+
+.db-drawer-enter {
+  animation: db-drawer-in 220ms var(--ease-out-expo) both;
+}
+
+[dir="rtl"] .db-drawer-enter {
+  animation-name: db-drawer-in-rtl;
+}
+
+.db-toast-enter {
+  animation: db-toast-in 190ms var(--ease-out-expo) both;
+}
+
+.db-banner-enter {
+  animation: db-banner-in 175ms var(--ease-out-expo) both;
+}
+
+.db-dropdown-enter {
+  animation: db-dropdown-in 140ms var(--ease-out-expo) both;
+  transform-origin: top center;
+}
+
+.db-nav-indicator-y {
+  animation: db-pill-y 180ms var(--ease-out-expo) both;
+}
+
+.db-nav-indicator-x {
+  animation: db-pill-x 180ms var(--ease-out-expo) both;
+}
+
+.db-bar-indeterminate {
+  animation: db-indeterminate 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  transform-origin: left center;
+}
+
+[dir="rtl"] .db-bar-indeterminate {
+  animation-name: db-indeterminate-rtl;
+  transform-origin: right center;
+}
+
+/* RTL typography & shaping safeguards (Arabic only — never let letter-spacing break ligatures) */
+[dir="rtl"] .tracking-tight,
+[dir="rtl"] .tracking-wide,
+[dir="rtl"] .tracking-wider {
+  letter-spacing: 0 !important;
+}
+
+[dir="rtl"] .uppercase {
+  text-transform: none;
+}
+
+[dir="rtl"] body {
+  line-height: 1.5;
+}
+
+/* Keep Arabic placeholders & mixed text crisp and connected even inside font-mono fields */
+[dir="rtl"] input::placeholder,
+[dir="rtl"] textarea::placeholder {
+  font-family: "Inter", "Segoe UI Variable", "Segoe UI", "Noto Sans Arabic", "Tahoma", -apple-system, BlinkMacSystemFont, system-ui, sans-serif !important;
+  letter-spacing: 0 !important;
+}
+
+[dir="rtl"] .font-mono {
+  font-family: ui-monospace, "Cascadia Mono", "Consolas", "Segoe UI", "Noto Sans Arabic", "Tahoma", monospace;
+}
+
+.db-loader-breathe {
+  animation: db-loader-breathe 1.8s ease-in-out infinite;
+}
+
+/* Smooth grid-row accordion for collapsible settings cards */
+.db-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition: grid-template-rows 200ms var(--ease-out-expo), opacity 160ms ease,
+    visibility 0s linear 200ms;
+}
+
+.db-collapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  transition: grid-template-rows 200ms var(--ease-out-expo), opacity 160ms ease, visibility 0s;
+}
+
+.db-collapse > div {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* Subtle tactile press on primary/interactive buttons */
+.db-press {
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease,
+    opacity 150ms ease, transform 120ms var(--ease-out-expo);
+}
+
+.db-press:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* Transient cross-fade when switching between Matte Graphite and OLED Black */
+html.db-theme-switching,
+html.db-theme-switching *,
+html.db-theme-switching *::before,
+html.db-theme-switching *::after {
+  transition-property: background-color, border-color, color !important;
+  transition-duration: 180ms !important;
+  transition-timing-function: ease !important;
+}
+
+/* Crisp warm-copper keyboard focus ring */
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid rgba(231, 138, 78, 0.65);
+  outline-offset: 2px;
+}
+
+/* Crisp warm-sand native-style scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(212, 190, 152, 0.2);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 190, 152, 0.36);
+}
+
+@media (max-width: 767px) {
+  button,
+  a,
+  select,
+  input,
+  label {
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+
+  html,
+  body,
+  #root {
+    overscroll-behavior: none;
+  }
+
+  .db-modal-enter {
+    --db-modal-y: 16px;
+    --db-modal-scale: 1;
+  }
+
+  ::-webkit-scrollbar {
+    width: 3px;
+    height: 3px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .db-view-enter,
+  .db-backdrop-enter,
+  .db-modal-enter,
+  .db-drawer-enter,
+  .db-toast-enter,
+  .db-banner-enter,
+  .db-dropdown-enter,
+  .db-nav-indicator-y,
+  .db-nav-indicator-x {
+    animation: none !important;
+  }
+
+  .db-bar-indeterminate {
+    animation-duration: 2.8s !important;
+  }
+
+  .db-collapse,
+  .db-press {
+    transition: none !important;
+  }
+
+  .db-press:active:not(:disabled) {
+    transform: none !important;
+  }
+}
