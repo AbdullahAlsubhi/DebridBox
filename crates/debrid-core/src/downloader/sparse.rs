@@ -213,12 +213,12 @@ mod tests {
     fn existing_non_sparse_40gb_file_converted_on_resume_preserves_data_and_is_instant() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("legacy_batman_40gb.debridpart");
-        let total_size: u64 = 40 * 1024 * 1024 * 1024;
-        let far_offset: u64 = 35 * 1024 * 1024 * 1024;
         let head_written: u64 = 256 * 1024;
 
-        // Simulate v0.5.1 creating a non-sparse 40 GiB file and writing 256 KiB at offset 0
-        {
+        // Simulate v0.5.1 creating a non-sparse large file and writing 256 KiB at offset 0.
+        // Fall back to 2 GiB on space-constrained CI disks where a 40 GiB non-sparse preallocation
+        // hits ERROR_DISK_FULL (112); 1.75 GiB still comfortably exceeds the 64 MiB allocation cap.
+        let (total_size, far_offset) = {
             let mut f = OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -226,10 +226,22 @@ mod tests {
                 .truncate(true)
                 .open(&path)
                 .unwrap();
-            f.set_len(total_size).unwrap();
+            let sizes = match f.set_len(40 * 1024 * 1024 * 1024) {
+                Ok(()) => (40 * 1024 * 1024 * 1024u64, 35 * 1024 * 1024 * 1024u64),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::StorageFull
+                        || e.raw_os_error() == Some(112) =>
+                {
+                    let fallback_total = 2 * 1024 * 1024 * 1024u64;
+                    f.set_len(fallback_total).unwrap();
+                    (fallback_total, 1792 * 1024 * 1024u64)
+                }
+                Err(e) => panic!("unexpected set_len error: {e}"),
+            };
             f.write_all(&vec![0x11u8; head_written as usize]).unwrap();
             f.sync_data().unwrap();
-        }
+            sizes
+        };
 
         // Simulate v0.5.2 opening it on resume: mark sparse, punch unwritten holes, write at 35 GiB!
         let started = Instant::now();
