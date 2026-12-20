@@ -20,6 +20,9 @@
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/LICENSE-MIT-151518?style=for-the-badge&logo=opensourceinitiative&logoColor=D4BE98&labelColor=151518" alt="MIT License" />
   </a>
+  <a href="https://ko-fi.com/debridrelay">
+    <img src="https://img.shields.io/badge/SUPPORT-KO--FI-151518?style=for-the-badge&logo=kofi&logoColor=E78A4E&labelColor=151518" alt="Support on Ko-fi" />
+  </a>
 </p>
 
 <p>
@@ -189,3 +192,25 @@ npx tauri android build --apk --target aarch64
 DebridRelay does **not** host, store, index, or distribute any media or files. It is a local, open-source client application for user-provided API keys, user-configured Torznab endpoints, and user-installed search plugins. Users are solely responsible for complying with all applicable laws and the terms of service of any third-party services or plugins they choose to connect.
 
 *DebridRelay is an independent open-source project and is not affiliated with, endorsed by, or sponsored by TorBox, Real-Debrid, AllDebrid, Premiumize, qBittorrent, Jackett, or Prowlarr.*
+
+---
+
+<div align="center">
+
+<h2>Support</h2>
+
+<p>
+  <strong>DebridRelay is free and open-source</strong> — if it saves you time, you can chip in here:
+</p>
+
+<p>
+  <a href="https://ko-fi.com/debridrelay">
+    <img src="https://img.shields.io/badge/Support_me_on-Ko--fi-1B1B1E?style=for-the-badge&logo=kofi&logoColor=FF5E5B&labelColor=151518" height="38" alt="Support me on Ko-fi" />
+  </a>
+  &nbsp;
+  <a href="https://github.com/sponsors/AbdullahAlsubhi">
+    <img src="https://img.shields.io/badge/Sponsor_on-GitHub-1B1B1E?style=for-the-badge&logo=githubsponsors&logoColor=EA4AAA&labelColor=151518" height="38" alt="Sponsor on GitHub" />
+  </a>
+</p>
+
+</div>
