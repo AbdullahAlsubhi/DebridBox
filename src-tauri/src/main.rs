@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    debridbox_lib::run();
+    debridrelay_lib::run();
 }

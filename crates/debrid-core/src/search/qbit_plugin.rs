@@ -1097,7 +1097,7 @@ pub async fn check_for_plugin_updates(
 
             for (id, remote_ver) in entries {
                 official_ids.insert(id.clone());
-                // Skip `jackett.py` since DebridBox supports Jackett/Prowlarr natively via Torznab
+                // Skip `jackett.py` since DebridRelay supports Jackett/Prowlarr natively via Torznab
                 if id == "jackett" {
                     report
                         .skipped

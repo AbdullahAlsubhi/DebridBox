@@ -397,7 +397,7 @@ export const SearchView = memo(function SearchView({
   const [trackersExpanded, setTrackersExpanded] = useState<boolean>(false);
 
   useEffect(() => {
-    window.__debridboxResetAndFocusSearch = () => {
+    window.__debridrelayResetAndFocusSearch = () => {
       setQuery("");
       setResponse(null);
       setActiveTrackerFilters(new Set());
@@ -421,7 +421,7 @@ export const SearchView = memo(function SearchView({
       }
     };
     return () => {
-      delete window.__debridboxResetAndFocusSearch;
+      delete window.__debridrelayResetAndFocusSearch;
     };
   }, [isAndroid]);
 

@@ -96,7 +96,7 @@ fn log_line(path: &Path, msg: &str) {
 }
 
 fn default_log_path() -> PathBuf {
-    std::env::temp_dir().join("debridbox_startup.log")
+    std::env::temp_dir().join("debridrelay_startup.log")
 }
 
 #[cfg(target_os = "windows")]
@@ -173,10 +173,10 @@ fn create_main_window(app: &tauri::App, log_path: &Path) -> tauri::Result<tauri:
     let local_data = app
         .path()
         .app_local_data_dir()
-        .unwrap_or_else(|_| std::env::temp_dir().join("debridbox"));
+        .unwrap_or_else(|_| std::env::temp_dir().join("debridrelay"));
 
     let primary_wv = local_data.join("webview_profile");
-    let fallback_wv = std::env::temp_dir().join(format!("debridbox_wv_{}", std::process::id()));
+    let fallback_wv = std::env::temp_dir().join(format!("debridrelay_wv_{}", std::process::id()));
 
     let candidates = [primary_wv, fallback_wv];
     let mut last_err = None;
@@ -194,7 +194,7 @@ fn create_main_window(app: &tauri::App, log_path: &Path) -> tauri::Result<tauri:
 
         let log_load = log_path.to_path_buf();
         let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-            .title("DebridBox - Debrid Search & Download Manager")
+            .title("DebridRelay - Debrid Search & Download Manager")
             .inner_size(1280.0, 820.0)
             .min_inner_size(900.0, 600.0)
             .center()
@@ -247,7 +247,7 @@ fn create_main_window(app: &tauri::App, log_path: &Path) -> tauri::Result<tauri:
 
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         if !allow_exit && min_to_tray {
-                            log_line(&log_evt, "Minimizing DebridBox to system tray.");
+                            log_line(&log_evt, "Minimizing DebridRelay to system tray.");
                             api.prevent_close();
                             let _ = win_handle.hide();
                             return;
@@ -280,17 +280,17 @@ fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-    let show_item = MenuItem::with_id(app, "show", "Show DebridBox", true, None::<&str>)?;
+    let show_item = MenuItem::with_id(app, "show", "Show DebridRelay", true, None::<&str>)?;
     let start_item = MenuItem::with_id(app, "start_all", "Start All Downloads", true, None::<&str>)?;
     let stop_item = MenuItem::with_id(app, "stop_all", "Stop All Downloads", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit DebridBox", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit DebridRelay", true, None::<&str>)?;
 
     let menu = Menu::with_items(app, &[&show_item, &sep, &start_item, &stop_item, &sep, &quit_item])?;
 
     let mut tray_builder = TrayIconBuilder::with_id("main_tray")
         .menu(&menu)
-        .tooltip("DebridBox — Ready")
+        .tooltip("DebridRelay — Ready")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => {
@@ -370,7 +370,7 @@ pub fn run() {
     let _ = std::fs::write(&boot_log, "");
     log_line(
         &boot_log,
-        &format!("=== DebridBox starting (pid={}) ===", std::process::id()),
+        &format!("=== DebridRelay starting (pid={}) ===", std::process::id()),
     );
 
     let panic_log = boot_log.clone();
@@ -382,9 +382,9 @@ pub fn run() {
             debrid_core::diagnostics::write_crash_record(crash_path, &msg, &format!("{bt}"));
         }
         show_windows_error_box(
-            "DebridBox Startup Error",
+            "DebridRelay Startup Error",
             &format!(
-                "DebridBox encountered a startup error:\n\n{info}\n\nLog file:\n{}",
+                "DebridRelay encountered a startup error:\n\n{info}\n\nLog file:\n{}",
                 panic_log.display()
             ),
         );
@@ -431,12 +431,90 @@ pub fn run() {
             app.manage(PendingIntake(Mutex::new(initial_intakes)));
             android_bridge::init();
 
+fn copy_dir_recursive_missing(src: &Path, dst: &Path) {
+    let Ok(entries) = std::fs::read_dir(src) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(dst);
+    for entry in entries.flatten() {
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if from.is_dir() {
+            copy_dir_recursive_missing(&from, &to);
+        } else if !to.exists() {
+            let _ = std::fs::copy(&from, &to);
+        }
+    }
+}
+
+/// Non-destructively migrates legacy `app.debridbox.desktop` database, download states,
+/// and installed search plugins into `app.debridrelay.desktop` on first launch after rename.
+fn migrate_legacy_data_dir(app_data: &Path, log_path: &Path) {
+    let target_db = app_data.join("debridrelay.db");
+    if target_db.exists() {
+        return;
+    }
+
+    // 1. Same-directory legacy DB name (if any)
+    let same_dir_legacy = app_data.join("debridbox.db");
+    if same_dir_legacy.exists() {
+        let _ = std::fs::create_dir_all(app_data);
+        for suffix in ["", "-wal", "-shm"] {
+            let src = app_data.join(format!("debridbox.db{suffix}"));
+            let dst = app_data.join(format!("debridrelay.db{suffix}"));
+            if src.exists() && !dst.exists() {
+                let _ = std::fs::copy(&src, &dst);
+            }
+        }
+        log_line(log_path, "Migrated same-dir debridbox.db -> debridrelay.db");
+        return;
+    }
+
+    // 2. Sibling legacy app data directory (`app.debridbox.desktop`)
+    let Some(parent) = app_data.parent() else {
+        return;
+    };
+    let legacy_dir = parent.join("app.debridbox.desktop");
+    let legacy_db = legacy_dir.join("debridbox.db");
+    if !legacy_db.exists() {
+        return;
+    }
+
+    let _ = std::fs::create_dir_all(app_data);
+    for suffix in ["", "-wal", "-shm"] {
+        let src = legacy_dir.join(format!("debridbox.db{suffix}"));
+        let dst = app_data.join(format!("debridrelay.db{suffix}"));
+        if src.exists() && !dst.exists() {
+            let _ = std::fs::copy(&src, &dst);
+        }
+    }
+    for sub in ["search_plugins", "states"] {
+        let src_sub = legacy_dir.join(sub);
+        if src_sub.is_dir() {
+            copy_dir_recursive_missing(&src_sub, &app_data.join(sub));
+        }
+    }
+    // Rewrite persisted plugin file paths inside search_plugins/plugins.json
+    let manifest = app_data.join("search_plugins").join("plugins.json");
+    if let Ok(raw) = std::fs::read_to_string(&manifest) {
+        if raw.contains("app.debridbox.desktop") {
+            let rewritten = raw.replace("app.debridbox.desktop", "app.debridrelay.desktop");
+            let _ = std::fs::write(&manifest, rewritten);
+        }
+    }
+    log_line(
+        log_path,
+        &format!("Migrated legacy DebridBox data from {legacy_dir:?} -> {app_data:?}"),
+    );
+}
+
             let app_data = app
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default());
+            migrate_legacy_data_dir(&app_data, &setup_log);
             let _ = CRASH_LOG_PATH.set(app_data.join("crash.log"));
-            let db_path = app_data.join("debridbox.db");
+            let db_path = app_data.join("debridrelay.db");
             log_line(&setup_log, &format!("Initializing AppEngine at {db_path:?}"));
 
             #[cfg(target_os = "android")]
@@ -612,7 +690,7 @@ pub fn run() {
                                     if let Some(tray) = handle.tray_by_id("main_tray") {
                                         let tip = if snapshot.active_count > 0 {
                                             format!(
-                                                "DebridBox — {} downloading ({})",
+                                                "DebridRelay — {} downloading ({})",
                                                 snapshot.active_count,
                                                 format_speed_tooltip(
                                                     snapshot.total_speed_bytes_per_sec,
@@ -620,7 +698,7 @@ pub fn run() {
                                                 )
                                             )
                                         } else {
-                                            "DebridBox — Ready".to_string()
+                                            "DebridRelay — Ready".to_string()
                                         };
                                         let _ = tray.set_tooltip(Some(&tip));
                                     }
@@ -669,7 +747,7 @@ pub fn run() {
                                 );
                                 #[cfg(target_os = "android")]
                                 android_bridge::show_completed_notification(
-                                    "DebridBox — Download Complete",
+                                    "DebridRelay — Download Complete",
                                     &body,
                                     &evt.file_path,
                                 );
@@ -678,7 +756,7 @@ pub fn run() {
                                     let _ = comp_handle
                                         .notification()
                                         .builder()
-                                        .title("DebridBox — Download Complete")
+                                        .title("DebridRelay — Download Complete")
                                         .body(&body)
                                         .show();
                                 }
@@ -742,7 +820,7 @@ pub fn run() {
                                 let _ = watch_handle
                                     .notification()
                                     .builder()
-                                    .title(format!("DebridBox — {count} Watch List match{}", if count == 1 { "" } else { "es" }))
+                                    .title(format!("DebridRelay — {count} Watch List match{}", if count == 1 { "" } else { "es" }))
                                     .body(&body)
                                     .show();
                             }
@@ -760,11 +838,11 @@ pub fn run() {
 
             if let Err(e) = create_main_window(app, &setup_log) {
                 let msg = format!(
-                    "Failed to initialize the DebridBox window (WebView2):\n\n{e}\n\nTry closing any existing DebridBox process or running without Administrator elevation.\n\nLog: {}",
+                    "Failed to initialize the DebridRelay window (WebView2):\n\n{e}\n\nTry closing any existing DebridRelay process or running without Administrator elevation.\n\nLog: {}",
                     setup_log.display()
                 );
                 log_line(&setup_log, &msg);
-                show_windows_error_box("DebridBox Window Error", &msg);
+                show_windows_error_box("DebridRelay Window Error", &msg);
                 return Err(Box::new(e) as Box<dyn std::error::Error>);
             }
 
@@ -874,6 +952,6 @@ pub fn run() {
     if let Err(e) = run_result {
         let msg = format!("Tauri runtime failed: {e}");
         log_line(&boot_log, &msg);
-        show_windows_error_box("DebridBox Runtime Error", &msg);
+        show_windows_error_box("DebridRelay Runtime Error", &msg);
     }
 }

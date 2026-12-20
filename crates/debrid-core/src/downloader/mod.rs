@@ -97,7 +97,7 @@ struct DownloadInner {
     link_refresher: Option<LinkRefresher>,
     /// Optional private directory for `.debridmeta.json` sidecar files (used on Android to
     /// isolate atomic renames from MediaProvider FUSE while `.debridpart` & final files stay
-    /// in user-accessible `Download/DebridBox`).
+    /// in user-accessible `Download/DebridRelay`).
     state_dir: Option<PathBuf>,
     events_tx: broadcast::Sender<DownloadsSnapshot>,
     completed_tx: broadcast::Sender<DownloadCompletedEvent>,
@@ -210,7 +210,7 @@ impl DownloadManager {
         let runs_dir = state_dir
             .as_ref()
             .and_then(|d| d.parent().map(|p| p.join("hatchzip-runs")))
-            .unwrap_or_else(|| std::env::temp_dir().join("debridbox-hatchzip-runs"));
+            .unwrap_or_else(|| std::env::temp_dir().join("debridrelay-hatchzip-runs"));
         let inner = Arc::new(DownloadInner {
             tasks: RwLock::new(map),
             controls: Mutex::new(HashMap::new()),
@@ -829,7 +829,7 @@ impl DownloadManager {
             .runs_dir
             .read()
             .map(|g| g.clone())
-            .unwrap_or_else(|_| std::env::temp_dir().join("debridbox-hatchzip-runs"));
+            .unwrap_or_else(|_| std::env::temp_dir().join("debridrelay-hatchzip-runs"));
 
         let use_hatchzip = settings.extract_use_hatchzip && !cfg!(target_os = "android");
         if use_hatchzip {

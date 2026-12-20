@@ -116,7 +116,7 @@ export const Sidebar = memo(function Sidebar({
             dir="ltr"
             className="text-[13px] font-semibold tracking-tight text-[#EAE0CC] truncate"
           >
-            DebridBox
+            DebridRelay
           </span>
         </div>
 

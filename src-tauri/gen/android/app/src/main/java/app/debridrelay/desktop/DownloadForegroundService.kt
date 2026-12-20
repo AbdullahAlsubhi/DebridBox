@@ -1,4 +1,4 @@
-package app.debridbox.desktop
+package app.debridrelay.desktop
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -17,12 +17,12 @@ import androidx.core.app.NotificationCompat
 class DownloadForegroundService : Service() {
 
     companion object {
-        const val CHANNEL_DOWNLOADS = "debridbox_downloads"
-        const val CHANNEL_COMPLETE = "debridbox_complete"
+        const val CHANNEL_DOWNLOADS = "debridrelay_downloads"
+        const val CHANNEL_COMPLETE = "debridrelay_complete"
         const val NOTIFICATION_ID = 4101
 
-        const val ACTION_UPDATE = "app.debridbox.desktop.action.UPDATE_DOWNLOAD"
-        const val ACTION_STOP = "app.debridbox.desktop.action.STOP_DOWNLOAD"
+        const val ACTION_UPDATE = "app.debridrelay.desktop.action.UPDATE_DOWNLOAD"
+        const val ACTION_STOP = "app.debridrelay.desktop.action.STOP_DOWNLOAD"
 
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_SUBTITLE = "extra_subtitle"
@@ -121,7 +121,7 @@ class DownloadForegroundService : Service() {
             val builder = NotificationCompat.Builder(context, CHANNEL_DOWNLOADS)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
                 .setColor(0xFFE78A4E.toInt())
-                .setContentTitle(title.ifBlank { "DebridBox Downloading" })
+                .setContentTitle(title.ifBlank { "DebridRelay Downloading" })
                 .setContentText(subtitle)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(subtitle))
                 .setOngoing(true)
@@ -154,7 +154,7 @@ class DownloadForegroundService : Service() {
             return START_NOT_STICKY
         }
 
-        val title = intent?.getStringExtra(EXTRA_TITLE) ?: "DebridBox Downloading"
+        val title = intent?.getStringExtra(EXTRA_TITLE) ?: "DebridRelay Downloading"
         val subtitle = intent?.getStringExtra(EXTRA_SUBTITLE) ?: "Active download..."
         val progress = intent?.getIntExtra(EXTRA_PROGRESS, -1) ?: -1
 
@@ -186,7 +186,7 @@ class DownloadForegroundService : Service() {
                 val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                 wakeLock = pm.newWakeLock(
                     PowerManager.PARTIAL_WAKE_LOCK,
-                    "DebridBox::DownloadWakeLock"
+                    "DebridRelay::DownloadWakeLock"
                 ).apply {
                     setReferenceCounted(false)
                     // 4-hour safety cap so WakeLock can never leak forever on an unexpected crash
@@ -205,7 +205,7 @@ class DownloadForegroundService : Service() {
                 } else {
                     WifiManager.WIFI_MODE_FULL_HIGH_PERF
                 }
-                wifiLock = wm.createWifiLock(mode, "DebridBox::DownloadWifiLock").apply {
+                wifiLock = wm.createWifiLock(mode, "DebridRelay::DownloadWifiLock").apply {
                     setReferenceCounted(false)
                     acquire()
                 }

@@ -167,7 +167,7 @@ export function sanitizeFolderName(raw: string): string {
     .replace(/\s+/g, " ")
     .replace(/[. ]+$/g, "")
     .trim();
-  return cleaned.slice(0, 120) || "DebridBox Pack";
+  return cleaned.slice(0, 120) || "DebridRelay Pack";
 }
 
 /** Joins a base directory and child folder cleanly using the existing separator. */

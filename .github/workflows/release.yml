@@ -1,4 +1,4 @@
-name: Release DebridBox (Windows / Linux / Android)
+name: Release DebridRelay (Windows / Linux / Android)
 
 on:
   push:
@@ -85,7 +85,7 @@ jobs:
       - name: Upload desktop build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: debridbox-${{ matrix.name }}
+          name: debridrelay-${{ matrix.name }}
           path: release-assets/*
           if-no-files-found: error
 
@@ -132,8 +132,8 @@ jobs:
           set -euo pipefail
           chmod +x src-tauri/gen/android/gradlew
           if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/debridbox-release.jks"
-            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/debridbox-release.jks" >> "$GITHUB_ENV"
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/debridrelay-release.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/debridrelay-release.jks" >> "$GITHUB_ENV"
             echo "Using persistent release signing keystore for seamless in-place Android upgrades."
           else
             mkdir -p "$HOME/.android"
@@ -146,7 +146,7 @@ jobs:
                 -keyalg RSA \
                 -keysize 2048 \
                 -validity 10000 \
-                -dname "CN=DebridBox,O=DebridBox,C=US"
+                -dname "CN=DebridRelay,O=DebridRelay,C=US"
             fi
           fi
 
@@ -175,13 +175,13 @@ jobs:
           fi
           echo "Packaged APK: $APK"
           test -n "$APK"
-          cp "$APK" "release-assets/DebridBox_${VERSION}_android_arm64-v8a.apk"
+          cp "$APK" "release-assets/DebridRelay_${VERSION}_android_arm64-v8a.apk"
           ls -lh release-assets/
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: debridbox-android-arm64
+          name: debridrelay-android-arm64
           path: release-assets/*.apk
           if-no-files-found: error
 
@@ -210,7 +210,7 @@ jobs:
         run: |
           set -euo pipefail
           NOTES=$(cat <<'EOF'
-          ## DebridBox Release
+          ## DebridRelay Release
 
           Prebuilt binaries for **Windows**, **Linux**, and **Android**:
 
@@ -230,17 +230,17 @@ jobs:
           ### Quick Install
           **Windows (PowerShell):**
           ```powershell
-          irm https://raw.githubusercontent.com/AbdullahAlsubhi/DebridBox/main/install.ps1 | iex
+          irm https://raw.githubusercontent.com/AbdullahAlsubhi/DebridRelay/main/install.ps1 | iex
           ```
           **Linux (AppImage):**
           ```bash
-          curl -fsSL https://raw.githubusercontent.com/AbdullahAlsubhi/DebridBox/main/install.sh | sh
+          curl -fsSL https://raw.githubusercontent.com/AbdullahAlsubhi/DebridRelay/main/install.sh | sh
           ```
           EOF
           )
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber
-            gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false --title "DebridBox $TAG" --notes "$NOTES"
+            gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false --title "DebridRelay $TAG" --notes "$NOTES"
           else
-            gh release create "$TAG" release-assets/* --repo "${{ github.repository }}" --title "DebridBox $TAG" --notes "$NOTES" --latest
+            gh release create "$TAG" release-assets/* --repo "${{ github.repository }}" --title "DebridRelay $TAG" --notes "$NOTES" --latest
           fi

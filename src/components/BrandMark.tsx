@@ -26,7 +26,7 @@ interface BrandMarkProps {
   alt?: string;
 }
 
-export function BrandMark({ size = 28, className = "", alt = "DebridBox" }: BrandMarkProps) {
+export function BrandMark({ size = 28, className = "", alt = "DebridRelay" }: BrandMarkProps) {
   return (
     <img
       src={logoUrl}

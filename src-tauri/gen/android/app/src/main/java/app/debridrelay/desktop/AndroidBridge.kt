@@ -1,4 +1,4 @@
-package app.debridbox.desktop
+package app.debridrelay.desktop
 
 import android.Manifest
 import android.app.NotificationManager
@@ -63,9 +63,9 @@ object AndroidBridge {
         @Suppress("DEPRECATION")
         val pubDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         val dir = if (pubDownloads != null) {
-            File(pubDownloads, "DebridBox")
+            File(pubDownloads, "DebridRelay")
         } else {
-            File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "DebridBox")
+            File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "DebridRelay")
         }
         try {
             if (!dir.exists()) {
@@ -274,11 +274,11 @@ object AndroidBridge {
     @JvmStatic
     fun revealFolder(context: Context, path: String): String {
         val host = currentActivity?.get() ?: context
-        // 1. Try opening DocumentsUI directly to Download/DebridBox on Android 8+
+        // 1. Try opening DocumentsUI directly to Download/DebridRelay on Android 8+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
                 val docUri = Uri.parse(
-                    "content://com.android.externalstorage.documents/document/primary%3ADownload%2FDebridBox"
+                    "content://com.android.externalstorage.documents/document/primary%3ADownload%2FDebridRelay"
                 )
                 val intent = Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
@@ -323,7 +323,7 @@ object AndroidBridge {
                     host.startActivity(permIntent)
                 } catch (_: Exception) {
                 }
-                return "PERM:Allow 'Install unknown apps' for DebridBox, then tap Install Update again."
+                return "PERM:Allow 'Install unknown apps' for DebridRelay, then tap Install Update again."
             }
             val shareableFile = try {
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -397,7 +397,7 @@ object AndroidBridge {
             try {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     ?: throw IllegalStateException("Clipboard service unavailable")
-                cm.setPrimaryClip(ClipData.newPlainText("DebridBox", text))
+                cm.setPrimaryClip(ClipData.newPlainText("DebridRelay", text))
             } catch (e: Exception) {
                 err.set(e.message ?: "Clipboard copy failed")
             } finally {
@@ -510,7 +510,7 @@ object AndroidBridge {
                             val prev = lastClipTimestamp.get()
                             if (prev == ts) {
                                 // Unchanged clipboard — skip getPrimaryClip() so Android 12+ / Samsung One UI
-                                // NEVER spams "DebridBox pasted from your clipboard" toasts!
+                                // NEVER spams "DebridRelay pasted from your clipboard" toasts!
                                 return@Runnable
                             }
                             lastClipTimestamp.set(ts)

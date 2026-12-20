@@ -477,7 +477,7 @@ export const api = {
     const selected = await open({
       directory: false,
       multiple: false,
-      title: "Select DebridBox Backup JSON",
+      title: "Select DebridRelay Backup JSON",
       filters: [{ name: "JSON Backup", extensions: ["json"] }],
     });
     return typeof selected === "string" ? selected : null;

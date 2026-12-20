@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Default capabilities for DebridBox","local":true,"windows":["main"],"permissions":["core:default","dialog:default","notification:default","opener:default"]}}
+{"default":{"identifier":"default","description":"Default capabilities for DebridRelay","local":true,"windows":["main"],"permissions":["core:default","dialog:default","notification:default","opener:default"]}}

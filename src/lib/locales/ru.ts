@@ -2,8 +2,8 @@ import type { TranslationKey } from "./en";
 
 export const RU: Record<TranslationKey, string> = {
   // App / meta
-  "app.title": "DebridBox — Поиск и менеджер загрузок Debrid",
-  "app.errorTitle": "Ошибка интерфейса DebridBox",
+  "app.title": "DebridRelay — Поиск и менеджер загрузок Debrid",
+  "app.errorTitle": "Ошибка интерфейса DebridRelay",
   "app.reload": "Перезагрузить",
   "app.loading": "Загрузка",
 
@@ -580,7 +580,7 @@ export const RU: Record<TranslationKey, string> = {
   "toast.cloudRefreshErr": "Не удалось обновить облачную библиотеку",
   "toast.defaultFolderUpdated": "Папка загрузок по умолчанию обновлена",
   "toast.defaultFolderHint": "Вы можете снова включить «Спрашивать папку сохранения» в Настройках",
-  "toast.updateAvailable": "Доступна версия DebridBox v{version}",
+  "toast.updateAvailable": "Доступна версия DebridRelay v{version}",
   "toast.updateHint": "Откройте Настройки для загрузки и установки",
   "toast.downloadComplete": "Загрузка завершена",
   "toast.connectFirst": "Сначала подключите аккаунт Debrid",
@@ -767,7 +767,7 @@ export const RU: Record<TranslationKey, string> = {
   "settings.themePreset": "Пресет",
   "settings.themeDefaultBadge": "По умолчанию",
   "settings.themeReset": "Сбросить по умолчанию",
-  "banner.updateAvailable": "Доступна версия DebridBox v{version}",
+  "banner.updateAvailable": "Доступна версия DebridRelay v{version}",
   "banner.updateNow": "Обновить сейчас",
   "banner.updatingPct": "Обновление... {pct}%",
   "banner.installingUpdate": "Установка и перезапуск...",

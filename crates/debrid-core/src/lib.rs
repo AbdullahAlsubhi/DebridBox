@@ -66,7 +66,7 @@ impl AppEngine {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .map(Path::to_path_buf)
-            .unwrap_or_else(|| std::env::temp_dir().join("debridbox"));
+            .unwrap_or_else(|| std::env::temp_dir().join("debridrelay"));
 
         #[cfg(target_os = "android")]
         if let Some(parent) = db_path.parent() {
@@ -81,8 +81,8 @@ impl AppEngine {
             let trimmed = override_dir.trim();
             if !trimmed.is_empty()
                 && (settings.download_dir.trim().is_empty()
-                    || settings.download_dir == "/DebridBox"
-                    || settings.download_dir == "DebridBox")
+                    || settings.download_dir == "/DebridRelay"
+                    || settings.download_dir == "DebridRelay")
             {
                 settings.download_dir = trimmed.to_string();
                 if !settings
@@ -100,7 +100,7 @@ impl AppEngine {
         let max_idle = if cfg!(target_os = "android") { 8 } else { 32 };
         let client = Client::builder()
             .user_agent(format!(
-                "DebridBox/{} (+https://github.com/AbdullahAlsubhi/DebridBox)",
+                "DebridRelay/{} (+https://github.com/AbdullahAlsubhi/DebridRelay)",
                 env!("CARGO_PKG_VERSION")
             ))
             .connect_timeout(Duration::from_secs(12))
@@ -255,11 +255,11 @@ impl AppEngine {
         Ok(settings)
     }
 
-    /// Checks a GitHub Releases API URL or Tauri `latest.json` feed for a newer DebridBox version.
-    /// Defaults to the official `AbdullahAlsubhi/DebridBox` GitHub Releases feed when none is configured.
+    /// Checks a GitHub Releases API URL or Tauri `latest.json` feed for a newer DebridRelay version.
+    /// Defaults to the official `AbdullahAlsubhi/DebridRelay` GitHub Releases feed when none is configured.
     pub async fn check_for_updates(&self, feed_url_override: Option<String>) -> Result<UpdateCheckResult> {
         const DEFAULT_UPDATE_FEED_URL: &str =
-            "https://api.github.com/repos/AbdullahAlsubhi/DebridBox/releases/latest";
+            "https://api.github.com/repos/AbdullahAlsubhi/DebridRelay/releases/latest";
 
         let current = env!("CARGO_PKG_VERSION").to_string();
         let settings = self.storage.get_settings()?;
@@ -369,7 +369,7 @@ impl AppEngine {
         let status_message = if update_available {
             format!("New version v{raw_ver} is available! (Current: v{current})")
         } else {
-            format!("DebridBox v{current} is up to date.")
+            format!("DebridRelay v{current} is up to date.")
         };
 
         Ok(UpdateCheckResult {
@@ -643,7 +643,7 @@ impl AppEngine {
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(12))
                 .user_agent(format!(
-                    "DebridBox/{} (+https://github.com/AbdullahAlsubhi/DebridBox)",
+                    "DebridRelay/{} (+https://github.com/AbdullahAlsubhi/DebridRelay)",
                     env!("CARGO_PKG_VERSION")
                 ))
                 .build()?;
@@ -1230,7 +1230,7 @@ impl AppEngine {
             hash = (hash ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
         }
         let dest = std::env::temp_dir()
-            .join("DebridBox-stream-subs")
+            .join("DebridRelay-stream-subs")
             .join(format!("{hash:016x}"));
         subtitles::fetch_subtitles_for_stream(&self.client, title_or_filename, &dest, &settings, 2)
             .await
@@ -2854,9 +2854,9 @@ mod tests {
         // Inject a foreign-OS download_dir into the bundle and import it into a fresh engine
         let mut parsed: SettingsBackupBundle = serde_json::from_str(&exported_no_keys).unwrap();
         parsed.settings.download_dir = if cfg!(windows) {
-            "/storage/emulated/0/Download/DebridBox".into()
+            "/storage/emulated/0/Download/DebridRelay".into()
         } else {
-            "C:\\Users\\Alice\\Downloads\\DebridBox".into()
+            "C:\\Users\\Alice\\Downloads\\DebridRelay".into()
         };
         let modified_json = serde_json::to_string(&parsed).unwrap();
 

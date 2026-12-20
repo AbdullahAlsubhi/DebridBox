@@ -11,8 +11,8 @@ import { TR } from "./locales/tr";
 
 export type { TranslationKey };
 
-export const LANG_STORAGE_KEY = "debridbox_lang";
-export const THEME_STORAGE_KEY = "debridbox_theme";
+export const LANG_STORAGE_KEY = "debridrelay_lang";
+export const THEME_STORAGE_KEY = "debridrelay_theme";
 
 export interface LanguageOption {
   code: AppLanguage;
@@ -62,7 +62,11 @@ export function getActiveLanguage(): AppLanguage {
 
 export function readStoredLanguage(): AppLanguage {
   try {
-    return normalizeLanguage(localStorage.getItem(LANG_STORAGE_KEY));
+    const val = localStorage.getItem(LANG_STORAGE_KEY) || localStorage.getItem("debridbox_lang");
+    if (val && !localStorage.getItem(LANG_STORAGE_KEY)) {
+      localStorage.setItem(LANG_STORAGE_KEY, val);
+    }
+    return normalizeLanguage(val);
   } catch {
     return "en";
   }

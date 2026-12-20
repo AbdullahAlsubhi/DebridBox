@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "DebridBox",
+  "productName": "DebridRelay",
   "version": "0.11.1",
-  "identifier": "app.debridbox.desktop",
+  "identifier": "app.debridrelay.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -14,7 +14,7 @@
       {
         "label": "main",
         "create": false,
-        "title": "DebridBox - Debrid Search & Download Manager",
+        "title": "DebridRelay - Debrid Search & Download Manager",
         "width": 1280,
         "height": 820,
         "minWidth": 900,
@@ -33,7 +33,7 @@
     "targets": "all",
     "category": "Utility",
     "shortDescription": "Debrid search, cloud manager & multi-connection downloader",
-    "longDescription": "DebridBox is a native Rust + Tauri v2 desktop and mobile client for Debrid services (TorBox, Real-Debrid, AllDebrid, Premiumize) with multi-connection downloads and subtitle auto-sync.",
+    "longDescription": "DebridRelay is a native Rust + Tauri v2 desktop and mobile client for Debrid services (TorBox, Real-Debrid, AllDebrid, Premiumize) with multi-connection downloads and subtitle auto-sync.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

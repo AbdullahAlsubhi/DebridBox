@@ -1,10 +1,10 @@
 [package]
-name = "debridbox"
+name = "debridrelay"
 version.workspace = true
 edition.workspace = true
 
 [lib]
-name = "debridbox_lib"
+name = "debridrelay_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

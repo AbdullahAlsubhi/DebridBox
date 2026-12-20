@@ -900,7 +900,7 @@ fn backup_path_for(sub_path: &Path) -> Option<PathBuf> {
     } else {
         dirs::data_local_dir()
             .unwrap_or_else(std::env::temp_dir)
-            .join("DebridBox")
+            .join("DebridRelay")
             .join("sub_backups")
     };
     let mut hasher = std::collections::hash_map::DefaultHasher::new();

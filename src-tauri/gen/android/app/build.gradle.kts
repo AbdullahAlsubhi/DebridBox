@@ -17,10 +17,10 @@ val tauriProperties = Properties().apply {
 
 android {
     compileSdk = 36
-    namespace = "app.debridbox.desktop"
+    namespace = "app.debridrelay.desktop"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "app.debridbox.desktop"
+        applicationId = "app.debridrelay.desktop"
         minSdk = 24
         targetSdk = 35
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
@@ -35,7 +35,7 @@ android {
             if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
                 storeFile = file(ksPath)
                 storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""
-                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "debridbox"
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "debridrelay"
                 keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: ""
             }
         }

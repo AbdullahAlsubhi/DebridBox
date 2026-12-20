@@ -974,7 +974,7 @@ pub fn trigger_power_action(action: String) -> CmdResult<String> {
             }
             "shutdown" => {
                 std::process::Command::new("shutdown.exe")
-                    .args(["/s", "/t", "10", "/c", "DebridBox: All downloads completed."])
+                    .args(["/s", "/t", "10", "/c", "DebridRelay: All downloads completed."])
                     .creation_flags(CREATE_NO_WINDOW)
                     .spawn()
                     .map_err(err_str)?;
@@ -1201,7 +1201,7 @@ pub fn get_protocol_associations() -> CmdResult<ProtocolAssociationStatus> {
             .unwrap_or(false);
         let torrent_ok = run_reg(&[
             "query",
-            r"HKCU\Software\Classes\DebridBox.Torrent\shell\open\command",
+            r"HKCU\Software\Classes\DebridRelay.Torrent\shell\open\command",
             "/ve",
         ])
         .map(|s| s.to_ascii_lowercase().contains(&exe) && !exe.is_empty())
@@ -1223,7 +1223,7 @@ pub fn get_protocol_associations() -> CmdResult<ProtocolAssociationStatus> {
                 .map(|o| {
                     String::from_utf8_lossy(&o.stdout)
                         .to_ascii_lowercase()
-                        .contains("debridbox")
+                        .contains("debridrelay")
                 })
                 .unwrap_or(false)
         };
@@ -1258,13 +1258,13 @@ pub fn set_protocol_associations(enabled: bool) -> CmdResult<ProtocolAssociation
             run_reg(&["add", r"HKCU\Software\Classes\magnet\DefaultIcon", "/ve", "/d", &icon_val, "/f"])?;
             run_reg(&["add", r"HKCU\Software\Classes\magnet\shell\open\command", "/ve", "/d", &cmd_val, "/f"])?;
 
-            run_reg(&["add", r"HKCU\Software\Classes\.torrent", "/ve", "/d", "DebridBox.Torrent", "/f"])?;
-            run_reg(&["add", r"HKCU\Software\Classes\DebridBox.Torrent", "/ve", "/d", "BitTorrent File (DebridBox)", "/f"])?;
-            run_reg(&["add", r"HKCU\Software\Classes\DebridBox.Torrent\DefaultIcon", "/ve", "/d", &icon_val, "/f"])?;
-            run_reg(&["add", r"HKCU\Software\Classes\DebridBox.Torrent\shell\open\command", "/ve", "/d", &cmd_val, "/f"])?;
+            run_reg(&["add", r"HKCU\Software\Classes\.torrent", "/ve", "/d", "DebridRelay.Torrent", "/f"])?;
+            run_reg(&["add", r"HKCU\Software\Classes\DebridRelay.Torrent", "/ve", "/d", "BitTorrent File (DebridRelay)", "/f"])?;
+            run_reg(&["add", r"HKCU\Software\Classes\DebridRelay.Torrent\DefaultIcon", "/ve", "/d", &icon_val, "/f"])?;
+            run_reg(&["add", r"HKCU\Software\Classes\DebridRelay.Torrent\shell\open\command", "/ve", "/d", &cmd_val, "/f"])?;
         } else {
             let _ = run_reg(&["delete", r"HKCU\Software\Classes\magnet", "/f"]);
-            let _ = run_reg(&["delete", r"HKCU\Software\Classes\DebridBox.Torrent", "/f"]);
+            let _ = run_reg(&["delete", r"HKCU\Software\Classes\DebridRelay.Torrent", "/f"]);
             let _ = run_reg(&["delete", r"HKCU\Software\Classes\.torrent", "/ve", "/f"]);
         }
         return get_protocol_associations();
@@ -1283,7 +1283,7 @@ pub fn set_protocol_associations(enabled: bool) -> CmdResult<ProtocolAssociation
             })
             .ok_or_else(|| "Could not locate XDG data directory".to_string())?;
         let apps_dir = data_home.join("applications");
-        let desktop_file = apps_dir.join("debridbox.desktop");
+        let desktop_file = apps_dir.join("debridrelay.desktop");
         if enabled {
             std::fs::create_dir_all(&apps_dir).map_err(err_str)?;
             let exe = std::env::var("APPIMAGE")
@@ -1292,16 +1292,16 @@ pub fn set_protocol_associations(enabled: bool) -> CmdResult<ProtocolAssociation
                 .unwrap_or_else(|| {
                     std::env::current_exe()
                         .map(|p| p.to_string_lossy().to_string())
-                        .unwrap_or_else(|_| "debridbox".to_string())
+                        .unwrap_or_else(|_| "debridrelay".to_string())
                 });
             let content = format!(
-                "[Desktop Entry]\nType=Application\nName=DebridBox\nComment=Debrid Search & Download Manager\nExec=\"{exe}\" %u\nIcon=debridbox\nTerminal=false\nCategories=Network;FileTransfer;\nMimeType=x-scheme-handler/magnet;application/x-bittorrent;\n"
+                "[Desktop Entry]\nType=Application\nName=DebridRelay\nComment=Debrid Search & Download Manager\nExec=\"{exe}\" %u\nIcon=debridrelay\nTerminal=false\nCategories=Network;FileTransfer;\nMimeType=x-scheme-handler/magnet;application/x-bittorrent;\n"
             );
             std::fs::write(&desktop_file, content).map_err(err_str)?;
             let _ = std::process::Command::new("xdg-mime")
                 .args([
                     "default",
-                    "debridbox.desktop",
+                    "debridrelay.desktop",
                     "x-scheme-handler/magnet",
                     "application/x-bittorrent",
                 ])
@@ -1397,9 +1397,9 @@ pub async fn download_and_install_update(
     let update_dir = if cfg!(target_os = "android") {
         engine.app_data_dir().join("files").join("updates")
     } else {
-        std::env::temp_dir().join("DebridBox-update")
+        std::env::temp_dir().join("DebridRelay-update")
     };
-    let dest = update_dir.join(format!("DebridBox_{clean_ver}_update.{ext}"));
+    let dest = update_dir.join(format!("DebridRelay_{clean_ver}_update.{ext}"));
 
     // Clean up stale installers from older versions so updates don't waste phone storage
     if let Ok(entries) = std::fs::read_dir(&update_dir) {
@@ -1484,7 +1484,7 @@ pub async fn download_and_install_update(
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|_| {
                 std::env::var("LOCALAPPDATA")
-                    .map(|d| format!("{d}\\DebridBox\\debridbox.exe"))
+                    .map(|d| format!("{d}\\DebridRelay\\debridrelay.exe"))
                     .unwrap_or_default()
             });
 
@@ -1521,7 +1521,7 @@ try {{
 }} catch {{}}
 $relaunch = '{ps_exe}'
 if (-not (Test-Path -LiteralPath $relaunch)) {{
-    $relaunch = Join-Path $env:LOCALAPPDATA 'DebridBox\debridbox.exe'
+    $relaunch = Join-Path $env:LOCALAPPDATA 'DebridRelay\debridrelay.exe'
 }}
 if (Test-Path -LiteralPath $relaunch) {{
     Start-Process -FilePath $relaunch
@@ -1555,7 +1555,7 @@ Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             exit_app.exit(0);
         });
-        return Ok("Updating DebridBox in place — it will reopen automatically in a few seconds.".into());
+        return Ok("Updating DebridRelay in place — it will reopen automatically in a few seconds.".into());
     }
 
     #[cfg(target_os = "android")]
@@ -1574,7 +1574,7 @@ Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
             if let Ok(appimage_path) = std::env::var("APPIMAGE") {
                 let target = std::path::PathBuf::from(&appimage_path);
                 if let Some(parent) = target.parent() {
-                    let staged = parent.join(".debridbox_update.AppImage.tmp");
+                    let staged = parent.join(".debridrelay_update.AppImage.tmp");
                     if std::fs::copy(&dest, &staged).is_ok() {
                         let _ = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755));
                         if std::fs::rename(&staged, &target).is_ok() {
@@ -1588,7 +1588,7 @@ Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
                                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                                 exit_app.exit(0);
                             });
-                            return Ok("DebridBox AppImage updated in place — restarting now.".into());
+                            return Ok("DebridRelay AppImage updated in place — restarting now.".into());
                         }
                         let _ = std::fs::remove_file(&staged);
                     }

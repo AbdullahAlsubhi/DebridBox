@@ -146,7 +146,7 @@ export function applyThemeToDocument(theme: AppTheme | string | null | undefined
     meta.setAttribute("content", preset.bg);
   }
   try {
-    localStorage.setItem("debridbox_theme", preset.id);
+    localStorage.setItem("debridrelay_theme", preset.id);
   } catch {
     // ignore
   }

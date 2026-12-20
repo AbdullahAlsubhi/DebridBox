@@ -2,8 +2,8 @@ import type { TranslationKey } from "./en";
 
 export const TR: Record<TranslationKey, string> = {
   // App / meta
-  "app.title": "DebridBox — Debrid Arama ve İndirme Yöneticisi",
-  "app.errorTitle": "DebridBox Arayüz Hatası",
+  "app.title": "DebridRelay — Debrid Arama ve İndirme Yöneticisi",
+  "app.errorTitle": "DebridRelay Arayüz Hatası",
   "app.reload": "Uygulamayı Yenile",
   "app.loading": "Yükleniyor",
 
@@ -580,7 +580,7 @@ export const TR: Record<TranslationKey, string> = {
   "toast.cloudRefreshErr": "Bulut kitaplığı yenilenemedi",
   "toast.defaultFolderUpdated": "Varsayılan indirme klasörü güncellendi",
   "toast.defaultFolderHint": "Ayarlar'dan 'Nereye kaydedileceğini sor' seçeneğini istediğiniz zaman yeniden açabilirsiniz",
-  "toast.updateAvailable": "DebridBox v{version} mevcut",
+  "toast.updateAvailable": "DebridRelay v{version} mevcut",
   "toast.updateHint": "İndirmek ve kurmak için Ayarlar'ı açın",
   "toast.downloadComplete": "İndirme tamamlandı",
   "toast.connectFirst": "Önce bir Debrid hesabı bağlayın",
@@ -761,13 +761,13 @@ export const TR: Record<TranslationKey, string> = {
   "plugins.removedToast": "Eklenti kaldırıldı",
   "plugins.importedToast": "qBittorrent eklentileri içe aktarıldı",
   "plugins.fewSourcesTitle": "Daha fazla arama sonucu mu istiyorsunuz?",
-  "plugins.fewSourcesDesc": "DebridBox varsayılan olarak yalnızca LinuxTracker ile gelir. qBittorrent eklentileri yüklemek, güncellemeleri denetlemek veya Jackett / Prowlarr bağlamak için Arama eklentileri... düğmesine tıklayın.",
+  "plugins.fewSourcesDesc": "DebridRelay varsayılan olarak yalnızca LinuxTracker ile gelir. qBittorrent eklentileri yüklemek, güncellemeleri denetlemek veya Jackett / Prowlarr bağlamak için Arama eklentileri... düğmesine tıklayın.",
   "plugins.activeCount": "{count} etkin",
   "settings.getApiKey": "{provider} API anahtarını al",
   "settings.themePreset": "Tema",
   "settings.themeDefaultBadge": "Varsayılan",
   "settings.themeReset": "Varsayılana sıfırla",
-  "banner.updateAvailable": "DebridBox v{version} hazır",
+  "banner.updateAvailable": "DebridRelay v{version} hazır",
   "banner.updateNow": "Şimdi güncelle",
   "banner.updatingPct": "Güncelleniyor... %{pct}",
   "banner.installingUpdate": "Yükleniyor ve yeniden başlatılıyor...",

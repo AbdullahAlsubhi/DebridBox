@@ -107,14 +107,14 @@ export const DownloadsView = memo(function DownloadsView({
 
   // Register Android back-button handler while details drawer is open
   useEffect(() => {
-    window.__debridboxCloseDetailsDrawer = () => {
+    window.__debridrelayCloseDetailsDrawer = () => {
       if (detailsTaskId !== null) {
         setDetailsTaskId(null);
         return true;
       }
       return false;
     };
-    window.__debridboxToggleDetailsDrawer = () => {
+    window.__debridrelayToggleDetailsDrawer = () => {
       if (detailsTaskId !== null) {
         setDetailsTaskId(null);
       } else {
@@ -122,7 +122,7 @@ export const DownloadsView = memo(function DownloadsView({
         if (pick) setDetailsTaskId(pick);
       }
     };
-    window.__debridboxToggleSelectedDownload = () => {
+    window.__debridrelayToggleSelectedDownload = () => {
       const target =
         snapshot.tasks.find((t) => t.id === selectedId) ??
         snapshot.tasks.find((t) => ["downloading", "starting", "queued", "paused"].includes(t.status));
@@ -134,9 +134,9 @@ export const DownloadsView = memo(function DownloadsView({
       }
     };
     return () => {
-      delete window.__debridboxCloseDetailsDrawer;
-      delete window.__debridboxToggleDetailsDrawer;
-      delete window.__debridboxToggleSelectedDownload;
+      delete window.__debridrelayCloseDetailsDrawer;
+      delete window.__debridrelayToggleDetailsDrawer;
+      delete window.__debridrelayToggleSelectedDownload;
     };
   }, [detailsTaskId, selectedId, snapshot.tasks]);
 

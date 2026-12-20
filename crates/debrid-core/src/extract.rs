@@ -103,7 +103,7 @@ fn path_key(path: &Path, ignore_case: bool) -> Vec<u8> {
     }
 }
 
-/// Tracks in-place extraction runs started by DebridBox itself so we never resume a stray
+/// Tracks in-place extraction runs started by DebridRelay itself so we never resume a stray
 /// `.hatchzip` file that came bundled with a torrent.
 pub struct HatchRuns {
     dir: PathBuf,
@@ -207,7 +207,7 @@ pub fn extract_with_hatchzip(
     } else {
         if has_progress_file(archive) {
             return Err(DebridError::Other(
-                "Found an existing .hatchzip progress file not created by DebridBox; skipping to avoid corrupting it.".into(),
+                "Found an existing .hatchzip progress file not created by DebridRelay; skipping to avoid corrupting it.".into(),
             ));
         }
         let w = unique_folder(parent, &format!("{base}.hatchzip-out"));

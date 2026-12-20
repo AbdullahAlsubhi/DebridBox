@@ -134,7 +134,7 @@ impl Storage {
         // Resolve & transparently migrate API keys to OS keychain (Windows Credential Manager)
         for acc in &mut list {
             let slot = format!("account/{}", acc.id);
-            if acc.api_key == crate::keystore::SENTINEL {
+            if crate::keystore::is_sentinel(&acc.api_key) {
                 if let Some(real) = crate::keystore::read_secret(&slot) {
                     acc.api_key = real;
                 } else {
@@ -182,7 +182,7 @@ impl Storage {
         drop(stmt);
         if let Some(mut acc) = res {
             let slot = format!("account/{}", acc.id);
-            if acc.api_key == crate::keystore::SENTINEL {
+            if crate::keystore::is_sentinel(&acc.api_key) {
                 acc.api_key = crate::keystore::read_secret(&slot).unwrap_or_default();
             } else if crate::keystore::is_supported() && !acc.api_key.trim().is_empty() {
                 if crate::keystore::save_secret(&slot, &acc.api_key) {
@@ -205,7 +205,7 @@ impl Storage {
         let slot = format!("account/{}", account.id);
         let stored_key = if crate::keystore::is_supported()
             && !account.api_key.trim().is_empty()
-            && account.api_key != crate::keystore::SENTINEL
+            && !crate::keystore::is_sentinel(&account.api_key)
             && crate::keystore::save_secret(&slot, &account.api_key)
         {
             crate::keystore::SENTINEL.to_string()
@@ -277,7 +277,7 @@ impl Storage {
                 let mut settings: AppSettings = serde_json::from_str(&json).unwrap_or_default();
                 let mut migrated_secret = false;
                 let mut resolve_field = |slot: &str, field: &mut String| {
-                    if *field == crate::keystore::SENTINEL {
+                    if crate::keystore::is_sentinel(field) {
                         *field = crate::keystore::read_secret(slot).unwrap_or_default();
                     } else if crate::keystore::is_supported() && !field.trim().is_empty() {
                         if crate::keystore::save_secret(slot, field) {
@@ -319,7 +319,7 @@ impl Storage {
             let store_field = |slot: &str, field: &mut String| {
                 if field.trim().is_empty() {
                     crate::keystore::delete_secret(slot);
-                } else if *field != crate::keystore::SENTINEL
+                } else if !crate::keystore::is_sentinel(field)
                     && crate::keystore::save_secret(slot, field)
                 {
                     *field = crate::keystore::SENTINEL.to_string();

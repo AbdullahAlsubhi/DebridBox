@@ -389,7 +389,7 @@ export const SettingsView = memo(function SettingsView({
     try {
       const json = await api.exportSettingsBundle(includeBackupKeys);
       if (mode === "share" && isAndroid) {
-        await api.shareText("DebridBox Backup", json);
+        await api.shareText("DebridRelay Backup", json);
         return;
       }
       if (mode === "copy" || isAndroid) {
@@ -401,7 +401,7 @@ export const SettingsView = memo(function SettingsView({
         );
         return;
       }
-      const path = await api.pickSaveTextFile("debridbox-backup.json", "JSON Backup", "json");
+      const path = await api.pickSaveTextFile("debridrelay-backup.json", "JSON Backup", "json");
       if (!path) return;
       await api.writeTextFile(path, json);
       onNotify("success", t("toast.backupExported"));
@@ -460,13 +460,13 @@ export const SettingsView = memo(function SettingsView({
       if (action === "preview") {
         setDebugPreview(debugPreview ? null : report);
       } else if (action === "share" && isAndroid) {
-        await api.shareText("DebridBox Debug Report", report);
+        await api.shareText("DebridRelay Debug Report", report);
       } else if (action === "copy") {
         await api.copyText(report);
         onNotify("success", t("toast.debugReportCopied"));
       } else {
         const path = await api.pickSaveTextFile(
-          "debridbox-debug-report.txt",
+          "debridrelay-debug-report.txt",
           "Text Report",
           "txt"
         );

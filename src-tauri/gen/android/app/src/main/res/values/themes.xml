@@ -1,9 +1,9 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <style name="Theme.debridbox" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="android:windowBackground">@color/debridbox_bg</item>
-        <item name="android:colorBackground">@color/debridbox_bg</item>
-        <item name="android:statusBarColor">@color/debridbox_surface</item>
-        <item name="android:navigationBarColor">@color/debridbox_surface</item>
+    <style name="Theme.debridrelay" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/debridrelay_bg</item>
+        <item name="android:colorBackground">@color/debridrelay_bg</item>
+        <item name="android:statusBarColor">@color/debridrelay_surface</item>
+        <item name="android:navigationBarColor">@color/debridrelay_surface</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">false</item>
     </style>

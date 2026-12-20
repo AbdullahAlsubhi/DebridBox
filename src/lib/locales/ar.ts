@@ -2,8 +2,8 @@ import type { TranslationKey } from "./en";
 
 export const AR: Record<TranslationKey, string> = {
   // App / meta
-  "app.title": "DebridBox — مدير البحث والتنزيل",
-  "app.errorTitle": "خطأ في واجهة DebridBox",
+  "app.title": "DebridRelay — مدير البحث والتنزيل",
+  "app.errorTitle": "خطأ في واجهة DebridRelay",
   "app.reload": "إعادة تحميل التطبيق",
   "app.loading": "جارٍ التحميل",
 
@@ -580,7 +580,7 @@ export const AR: Record<TranslationKey, string> = {
   "toast.cloudRefreshErr": "تعذّر تحديث مكتبة السحابة",
   "toast.defaultFolderUpdated": "تم تحديث مجلد التنزيل الافتراضي",
   "toast.defaultFolderHint": "يمكنك إعادة تفعيل «السؤال عن مكان الحفظ» من الإعدادات",
-  "toast.updateAvailable": "يتوفر DebridBox v{version}",
+  "toast.updateAvailable": "يتوفر DebridRelay v{version}",
   "toast.updateHint": "افتح الإعدادات للتنزيل والتثبيت",
   "toast.downloadComplete": "اكتمل التنزيل",
   "toast.connectFirst": "اربط حساب Debrid أولاً",
@@ -761,13 +761,13 @@ export const AR: Record<TranslationKey, string> = {
   "plugins.removedToast": "تمت إزالة الإضافة",
   "plugins.importedToast": "تم استيراد إضافات qBittorrent",
   "plugins.fewSourcesTitle": "تريد نتائج بحث أكثر؟",
-  "plugins.fewSourcesDesc": "يأتي DebridBox نظيفاً مع LinuxTracker. اضغط على إضافات البحث لتثبيت إضافات qBittorrent أو التحقق من التحديثات أو ربط Jackett / Prowlarr.",
+  "plugins.fewSourcesDesc": "يأتي DebridRelay نظيفاً مع LinuxTracker. اضغط على إضافات البحث لتثبيت إضافات qBittorrent أو التحقق من التحديثات أو ربط Jackett / Prowlarr.",
   "plugins.activeCount": "{count} نشط",
   "settings.getApiKey": "الحصول على مفتاح API من {provider}",
   "settings.themePreset": "السمة",
   "settings.themeDefaultBadge": "افتراضي",
   "settings.themeReset": "استعادة الافتراضي",
-  "banner.updateAvailable": "الإصدار DebridBox v{version} متاح الآن",
+  "banner.updateAvailable": "الإصدار DebridRelay v{version} متاح الآن",
   "banner.updateNow": "تحديث الآن",
   "banner.updatingPct": "جارٍ التحديث... {pct}%",
   "banner.installingUpdate": "جارٍ التثبيت وإعادة التشغيل...",

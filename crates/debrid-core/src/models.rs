@@ -733,12 +733,12 @@ pub fn default_built_in_engine_ids() -> Vec<String> {
 impl Default for AppSettings {
     fn default() -> Self {
         #[cfg(target_os = "android")]
-        let default_download_dir = "/storage/emulated/0/Download/DebridBox".to_string();
+        let default_download_dir = "/storage/emulated/0/Download/DebridRelay".to_string();
 
         #[cfg(not(target_os = "android"))]
         let default_download_dir = dirs::download_dir()
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
-            .join("DebridBox")
+            .join("DebridRelay")
             .to_string_lossy()
             .to_string();
 

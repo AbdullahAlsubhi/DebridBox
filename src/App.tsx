@@ -63,12 +63,12 @@ import type {
 
 declare global {
   interface Window {
-    __debridboxHandleBack?: () => boolean;
-    __debridboxCloseDetailsDrawer?: () => boolean;
-    __debridboxToggleDetailsDrawer?: () => void;
-    __debridboxToggleSelectedDownload?: () => void;
-    __debridboxResetAndFocusSearch?: () => void;
-    __debridboxSplashShownAt?: number;
+    __debridrelayHandleBack?: () => boolean;
+    __debridrelayCloseDetailsDrawer?: () => boolean;
+    __debridrelayToggleDetailsDrawer?: () => void;
+    __debridrelayToggleSelectedDownload?: () => void;
+    __debridrelayResetAndFocusSearch?: () => void;
+    __debridrelaySplashShownAt?: number;
   }
 }
 
@@ -428,7 +428,7 @@ export default function App() {
 
   // Initial boot + download/completion event subscriptions
   useEffect(() => {
-    const splashShownAt = window.__debridboxSplashShownAt ?? performance.now();
+    const splashShownAt = window.__debridrelaySplashShownAt ?? performance.now();
     let splashDismissed = false;
     let minDelayTimer: number | null = null;
     const dismissSplashNow = () => {
@@ -502,7 +502,7 @@ export default function App() {
       refreshPlatformInfo();
       api.getDownloadsSnapshot().then(setDownloads).catch(() => {});
     };
-    window.addEventListener("debridbox:resume", onAppResume);
+    window.addEventListener("debridrelay:resume", onAppResume);
 
     let unlistenUpdate: (() => void) | null = null;
     let unlistenCompleted: (() => void) | null = null;
@@ -552,7 +552,7 @@ export default function App() {
     return () => {
       window.clearTimeout(splashMaxTimer);
       if (minDelayTimer !== null) window.clearTimeout(minDelayTimer);
-      window.removeEventListener("debridbox:resume", onAppResume);
+      window.removeEventListener("debridrelay:resume", onAppResume);
       if (unlistenUpdate) unlistenUpdate();
       if (unlistenCompleted) unlistenCompleted();
       if (unlistenWatch) unlistenWatch();
@@ -561,7 +561,7 @@ export default function App() {
 
   // Android hardware / gesture Back button handler
   useEffect(() => {
-    window.__debridboxHandleBack = () => {
+    window.__debridrelayHandleBack = () => {
       if (savePromptRef.current) {
         handleCancelSaveDir();
         return true;
@@ -574,7 +574,7 @@ export default function App() {
         setRemoteZipTarget(null);
         return true;
       }
-      if (window.__debridboxCloseDetailsDrawer && window.__debridboxCloseDetailsDrawer()) {
+      if (window.__debridrelayCloseDetailsDrawer && window.__debridrelayCloseDetailsDrawer()) {
         return true;
       }
       if (subtitlesOpenRef.current) {
@@ -606,7 +606,7 @@ export default function App() {
       return false;
     };
     return () => {
-      delete window.__debridboxHandleBack;
+      delete window.__debridrelayHandleBack;
     };
   }, [handleCancelSaveDir]);
 
@@ -696,12 +696,12 @@ export default function App() {
     poll();
     const timer = isAndroid ? null : setInterval(poll, 2500);
     window.addEventListener("focus", poll);
-    window.addEventListener("debridbox:resume", poll);
+    window.addEventListener("debridrelay:resume", poll);
     return () => {
       disposed = true;
       if (timer) clearInterval(timer);
       window.removeEventListener("focus", poll);
-      window.removeEventListener("debridbox:resume", poll);
+      window.removeEventListener("debridrelay:resume", poll);
     };
   }, [settings.watch_clipboard, isAndroid]);
 
@@ -821,7 +821,7 @@ export default function App() {
         .catch(() => {});
     };
     drainIntake();
-    window.addEventListener("debridbox:intake", drainIntake);
+    window.addEventListener("debridrelay:intake", drainIntake);
     api
       .onExternalIntake((items) => {
         if (items.length > 0) {
@@ -835,7 +835,7 @@ export default function App() {
       })
       .catch(() => {});
     return () => {
-      window.removeEventListener("debridbox:intake", drainIntake);
+      window.removeEventListener("debridrelay:intake", drainIntake);
       if (unlisten) unlisten();
     };
   }, [handleExternalIntakes]);
@@ -925,7 +925,7 @@ export default function App() {
       } else if (mod && lower === "i") {
         e.preventDefault();
         if (activeTabRef.current === "downloads") {
-          window.__debridboxToggleDetailsDrawer?.();
+          window.__debridrelayToggleDetailsDrawer?.();
         }
       } else if (mod && lower === "r") {
         e.preventDefault();
@@ -971,7 +971,7 @@ export default function App() {
         !(e.target instanceof HTMLButtonElement)
       ) {
         e.preventDefault();
-        window.__debridboxToggleSelectedDownload?.();
+        window.__debridrelayToggleSelectedDownload?.();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -1004,7 +1004,7 @@ export default function App() {
   const handleSelectSidebarTab = useCallback(
     (tab: NavTab) => {
       if (tab === "search" && activeTabRef.current === "search") {
-        window.__debridboxResetAndFocusSearch?.();
+        window.__debridrelayResetAndFocusSearch?.();
         return;
       }
       navigateTab(tab);
@@ -1144,7 +1144,7 @@ export default function App() {
               <ShieldAlert className="h-4 w-4 text-amber-400 shrink-0" />
               <span className="truncate">
                 {translate(appLang, "banner.storageText")}{" "}
-                <strong dir="ltr">Download/DebridBox</strong>
+                <strong dir="ltr">Download/DebridRelay</strong>
               </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">

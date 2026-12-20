@@ -2,8 +2,8 @@ import type { TranslationKey } from "./en";
 
 export const DE: Record<TranslationKey, string> = {
   // App / meta
-  "app.title": "DebridBox — Debrid-Suche & Download-Manager",
-  "app.errorTitle": "DebridBox UI-Fehler",
+  "app.title": "DebridRelay — Debrid-Suche & Download-Manager",
+  "app.errorTitle": "DebridRelay UI-Fehler",
   "app.reload": "App neu laden",
   "app.loading": "Lädt",
 
@@ -580,7 +580,7 @@ export const DE: Record<TranslationKey, string> = {
   "toast.cloudRefreshErr": "Cloud-Bibliothek konnte nicht aktualisiert werden",
   "toast.defaultFolderUpdated": "Standard-Download-Ordner aktualisiert",
   "toast.defaultFolderHint": "„Speicherort immer abfragen“ jederzeit in den Einstellungen wieder aktivieren",
-  "toast.updateAvailable": "DebridBox v{version} verfügbar",
+  "toast.updateAvailable": "DebridRelay v{version} verfügbar",
   "toast.updateHint": "Einstellungen öffnen zum Herunterladen & Installieren",
   "toast.downloadComplete": "Download abgeschlossen",
   "toast.connectFirst": "Verbinde zuerst ein Debrid-Konto",
@@ -761,13 +761,13 @@ export const DE: Record<TranslationKey, string> = {
   "plugins.removedToast": "Plugin entfernt",
   "plugins.importedToast": "qBittorrent-Plugins importiert",
   "plugins.fewSourcesTitle": "Mehr Suchergebnisse gewünscht?",
-  "plugins.fewSourcesDesc": "DebridBox enthält ab Werk nur LinuxTracker. Klicke auf Such-Plugins..., um qBittorrent-Plugins zu installieren, nach Updates zu suchen oder Jackett / Prowlarr zu verbinden.",
+  "plugins.fewSourcesDesc": "DebridRelay enthält ab Werk nur LinuxTracker. Klicke auf Such-Plugins..., um qBittorrent-Plugins zu installieren, nach Updates zu suchen oder Jackett / Prowlarr zu verbinden.",
   "plugins.activeCount": "{count} aktiv",
   "settings.getApiKey": "{provider}-API-Schlüssel abrufen",
   "settings.themePreset": "Preset",
   "settings.themeDefaultBadge": "Standard",
   "settings.themeReset": "Auf Standard zurücksetzen",
-  "banner.updateAvailable": "DebridBox v{version} ist verfügbar",
+  "banner.updateAvailable": "DebridRelay v{version} ist verfügbar",
   "banner.updateNow": "Jetzt aktualisieren",
   "banner.updatingPct": "Aktualisiere... {pct}%",
   "banner.installingUpdate": "Installiere & starte neu...",

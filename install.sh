@@ -1,16 +1,16 @@
 #!/usr/bin/env sh
-# DebridBox Linux Installer (AppImage + desktop entry)
-# Usage: curl -fsSL https://raw.githubusercontent.com/AbdullahAlsubhi/DebridBox/main/install.sh | sh
+# DebridRelay Linux Installer (AppImage + desktop entry)
+# Usage: curl -fsSL https://raw.githubusercontent.com/AbdullahAlsubhi/DebridRelay/main/install.sh | sh
 set -eu
 
-REPO="AbdullahAlsubhi/DebridBox"
+REPO="AbdullahAlsubhi/DebridRelay"
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
 INSTALL_DIR="${HOME}/.local/bin"
 APP_DIR="${HOME}/.local/share/applications"
 ICON_DIR="${HOME}/.local/share/icons/hicolor/256x256/apps"
-BIN_PATH="${INSTALL_DIR}/debridbox"
+BIN_PATH="${INSTALL_DIR}/debridrelay"
 
-printf '\n  DebridBox Installer (Linux x86_64)\n  https://github.com/%s\n\n' "$REPO"
+printf '\n  DebridRelay Installer (Linux x86_64)\n  https://github.com/%s\n\n' "$REPO"
 
 ARCH="$(uname -m)"
 if [ "$ARCH" != "x86_64" ] && [ "$ARCH" != "amd64" ]; then
@@ -26,7 +26,7 @@ for tool in curl sha256sum; do
 done
 
 printf '  --> Checking latest release...\n'
-RELEASE_JSON="$(curl -fsSL -H 'Accept: application/vnd.github+json' -H 'User-Agent: DebridBox-Installer' "$API_URL")"
+RELEASE_JSON="$(curl -fsSL -H 'Accept: application/vnd.github+json' -H 'User-Agent: DebridRelay-Installer' "$API_URL")"
 TAG="$(printf '%s' "$RELEASE_JSON" | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' | head -n 1 | cut -d'"' -f4)"
 APPIMAGE_URL="$(printf '%s' "$RELEASE_JSON" | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+\.AppImage"' | head -n 1 | cut -d'"' -f4)"
 SUMS_URL="$(printf '%s' "$RELEASE_JSON" | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+SHA256SUMS\.txt"' | head -n 1 | cut -d'"' -f4 || true)"
@@ -61,19 +61,19 @@ mkdir -p "$INSTALL_DIR" "$APP_DIR" "$ICON_DIR"
 mv "${TMP_DIR}/${APPIMAGE_NAME}" "$BIN_PATH"
 chmod +x "$BIN_PATH"
 
-curl -fsSL "https://raw.githubusercontent.com/${REPO}/main/docs/images/logo.png" -o "${ICON_DIR}/debridbox.png" 2>/dev/null || true
+curl -fsSL "https://raw.githubusercontent.com/${REPO}/main/docs/images/logo.png" -o "${ICON_DIR}/debridrelay.png" 2>/dev/null || true
 
-cat > "${APP_DIR}/debridbox.desktop" <<EOF
+cat > "${APP_DIR}/debridrelay.desktop" <<EOF
 [Desktop Entry]
-Name=DebridBox
+Name=DebridRelay
 Comment=Debrid search, cloud manager & multi-connection download manager
 Exec=${BIN_PATH} %U
-Icon=debridbox
+Icon=debridrelay
 Terminal=false
 Type=Application
 Categories=Network;Utility;
 MimeType=x-scheme-handler/magnet;application/x-bittorrent;
 EOF
 
-printf '\n  [OK] DebridBox %s installed to %s\n' "$TAG" "$BIN_PATH"
-printf '       Run "debridbox" (ensure ~/.local/bin is in your PATH) or launch from your app menu.\n\n'
+printf '\n  [OK] DebridRelay %s installed to %s\n' "$TAG" "$BIN_PATH"
+printf '       Run "debridrelay" (ensure ~/.local/bin is in your PATH) or launch from your app menu.\n\n'

@@ -126,7 +126,7 @@ pub fn extract_mkv_reference_cues(video_path: &Path) -> Option<Vec<CueSpan>> {
 }
 
 /// Locates `ffmpeg` binary (checks installer-bundled resources next to the executable first,
-/// then DebridBox's local appdata bin folder, then system PATH).
+/// then DebridRelay's local appdata bin folder, then system PATH).
 /// On Android, returns `None` immediately so AutoSync skips external subprocess calls and uses
 /// pure-Rust MKV embedded track / OpenSubtitles hash / Release Consensus alignment cleanly.
 pub fn find_ffmpeg_binary() -> Option<PathBuf> {
@@ -154,7 +154,7 @@ pub fn find_ffmpeg_binary() -> Option<PathBuf> {
         }
 
         if let Some(local) = dirs::data_local_dir() {
-            let bundled = local.join("DebridBox").join("bin").join(bin_name);
+            let bundled = local.join("DebridRelay").join("bin").join(bin_name);
             if bundled.exists() {
                 return Some(bundled);
             }

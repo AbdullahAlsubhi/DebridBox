@@ -113,7 +113,7 @@ impl ResumeState {
         Ok(())
     }
 
-    /// Migrates a pre-v0.5.1 paused DebridBox task (stored in SQLite with inclusive `SegmentProgress`)
+    /// Migrates a pre-v0.5.1 paused DebridRelay task (stored in SQLite with inclusive `SegmentProgress`)
     /// into a valid half-open `ResumeState`, provided `.debridpart` exists with matching size.
     pub fn from_legacy_task(task: &DownloadTask, part_path: &Path) -> Option<Self> {
         if task.total_bytes == 0 || task.segments.is_empty() || !part_path.exists() {
@@ -308,9 +308,9 @@ mod tests {
     fn hashed_state_dir_sidecar_is_deterministic_and_isolated() {
         let dir = tempfile::tempdir().unwrap();
         let states = dir.path().join("states");
-        let a = meta_file_path_in(Some(&states), "/storage/emulated/0/Download/DebridBox/movie1.mkv");
-        let a2 = meta_file_path_in(Some(&states), "/storage/emulated/0/Download/DebridBox/movie1.mkv");
-        let b = meta_file_path_in(Some(&states), "/storage/emulated/0/Download/DebridBox/movie2.mkv");
+        let a = meta_file_path_in(Some(&states), "/storage/emulated/0/Download/DebridRelay/movie1.mkv");
+        let a2 = meta_file_path_in(Some(&states), "/storage/emulated/0/Download/DebridRelay/movie1.mkv");
+        let b = meta_file_path_in(Some(&states), "/storage/emulated/0/Download/DebridRelay/movie2.mkv");
         assert_eq!(a, a2);
         assert_ne!(a, b);
         assert_eq!(a.parent(), Some(states.as_path()));

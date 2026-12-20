@@ -1,4 +1,4 @@
-package app.debridbox.desktop
+package app.debridrelay.desktop
 
 import android.content.Intent
 import android.graphics.Color
@@ -54,7 +54,7 @@ class MainActivity : TauriActivity() {
                     return
                 }
                 wv.evaluateJavascript(
-                    "(function(){ return window.__debridboxHandleBack ? Boolean(window.__debridboxHandleBack()) : false; })()"
+                    "(function(){ return window.__debridrelayHandleBack ? Boolean(window.__debridrelayHandleBack()) : false; })()"
                 ) { result ->
                     if (result != "true") {
                         moveTaskToBack(true)
@@ -91,7 +91,7 @@ class MainActivity : TauriActivity() {
         setIntent(intent)
         if (AndroidBridge.handleIncomingIntent(this, intent)) {
             webViewRef?.get()?.evaluateJavascript(
-                "window.dispatchEvent(new CustomEvent('debridbox:intake'));",
+                "window.dispatchEvent(new CustomEvent('debridrelay:intake'));",
                 null
             )
         }
@@ -103,7 +103,7 @@ class MainActivity : TauriActivity() {
         AndroidBridge.onActivityForegroundChanged(true)
         // Notify WebView to refresh download snapshot & permission status immediately on return
         webViewRef?.get()?.evaluateJavascript(
-            "window.dispatchEvent(new CustomEvent('debridbox:resume'));",
+            "window.dispatchEvent(new CustomEvent('debridrelay:resume'));",
             null
         )
     }

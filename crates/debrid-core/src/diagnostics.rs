@@ -100,7 +100,7 @@ pub fn write_crash_record(crash_log_path: &Path, summary: &str, backtrace: &str)
     }
     let ts = Utc::now().to_rfc3339();
     let payload = format!(
-        "=== DebridBox Crash Report ({ts}) ===\nVersion: {}\nOS: {} ({})\n{summary}\n\nBacktrace:\n{backtrace}\n",
+        "=== DebridRelay Crash Report ({ts}) ===\nVersion: {}\nOS: {} ({})\n{summary}\n\nBacktrace:\n{backtrace}\n",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH
@@ -231,7 +231,7 @@ pub fn build_debug_report(
 
     let mut raw = String::with_capacity(4096);
     raw.push_str(&format!(
-        "DebridBox Diagnostic Report\nGenerated: {}\nVersion: v{}\nOS: {} ({})\n\n",
+        "DebridRelay Diagnostic Report\nGenerated: {}\nVersion: v{}\nOS: {} ({})\n\n",
         Utc::now().to_rfc3339(),
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,

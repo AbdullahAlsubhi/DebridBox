@@ -55,7 +55,7 @@ mod imp {
         let vm = match unsafe { JavaVM::from_raw(ctx.vm().cast()) } {
             Ok(vm) => vm,
             Err(e) => {
-                eprintln!("[DebridBox AndroidBridge] JavaVM::from_raw failed: {e}");
+                eprintln!("[DebridRelay AndroidBridge] JavaVM::from_raw failed: {e}");
                 return;
             }
         };
@@ -63,7 +63,7 @@ mod imp {
             let mut env = match vm.attach_current_thread() {
                 Ok(e) => e,
                 Err(e) => {
-                    eprintln!("[DebridBox AndroidBridge] attach_current_thread failed: {e}");
+                    eprintln!("[DebridRelay AndroidBridge] attach_current_thread failed: {e}");
                     return;
                 }
             };
@@ -71,7 +71,7 @@ mod imp {
             let global_ctx = match env.new_global_ref(&raw_obj) {
                 Ok(g) => g,
                 Err(e) => {
-                    eprintln!("[DebridBox AndroidBridge] new_global_ref(context) failed: {e}");
+                    eprintln!("[DebridRelay AndroidBridge] new_global_ref(context) failed: {e}");
                     std::mem::forget(raw_obj);
                     return;
                 }
@@ -79,14 +79,14 @@ mod imp {
             // Never drop the borrowed raw_obj reference owned by ndk_context
             std::mem::forget(raw_obj);
 
-            let cls_global = match load_app_class(&mut env, &global_ctx, "app.debridbox.desktop.AndroidBridge") {
+            let cls_global = match load_app_class(&mut env, &global_ctx, "app.debridrelay.desktop.AndroidBridge") {
                 Ok(c) => c,
                 Err(e) => {
                     if env.exception_check().unwrap_or(false) {
                         let _ = env.exception_describe();
                         let _ = env.exception_clear();
                     }
-                    eprintln!("[DebridBox AndroidBridge] Failed loading AndroidBridge class: {e}");
+                    eprintln!("[DebridRelay AndroidBridge] Failed loading AndroidBridge class: {e}");
                     return;
                 }
             };
@@ -181,9 +181,9 @@ mod imp {
                 .and_then(|v| v.l())
                 .map_err(|e| format!("getDefaultDownloadDir: {e}"))?;
             Ok(jstring_to_option(env, out)
-                .unwrap_or_else(|| "/storage/emulated/0/Download/DebridBox".to_string()))
+                .unwrap_or_else(|| "/storage/emulated/0/Download/DebridRelay".to_string()))
         })
-        .unwrap_or_else(|_| "/storage/emulated/0/Download/DebridBox".to_string())
+        .unwrap_or_else(|_| "/storage/emulated/0/Download/DebridRelay".to_string())
     }
 
     pub fn has_storage_permission() -> bool {
@@ -580,7 +580,7 @@ mod imp {
     /// Native JNI entry point called by `MainActivity.onResume` / `onPause` to gate WebView
     /// progress IPC while the screen is off / app is in the background.
     #[no_mangle]
-    pub extern "system" fn Java_app_debridbox_desktop_AndroidBridge_nativeSetForeground(
+    pub extern "system" fn Java_app_debridrelay_desktop_AndroidBridge_nativeSetForeground(
         _env: JNIEnv,
         _class: JClass,
         in_foreground: jni::sys::jboolean,

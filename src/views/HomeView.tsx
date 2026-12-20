@@ -105,7 +105,7 @@ export const HomeView = memo(function HomeView({
   const [pauseWarnTarget, setPauseWarnTarget] = useState<DownloadTask | null>(null);
   const [apiTipDismissed, setApiTipDismissed] = useState<boolean>(() => {
     try {
-      return sessionStorage.getItem("debridbox_api_tip_dismissed") === "1";
+      return sessionStorage.getItem("debridrelay_api_tip_dismissed") === "1";
     } catch {
       return false;
     }
@@ -162,7 +162,7 @@ export const HomeView = memo(function HomeView({
                 dir="ltr"
                 className="text-base font-semibold text-[#EAE0CC] tracking-tight truncate leading-tight text-start"
               >
-                DebridBox
+                DebridRelay
               </h1>
               {activeAccount && (
                 <div className="text-[11px] text-[#99896E] truncate tabular-nums">
@@ -234,7 +234,7 @@ export const HomeView = memo(function HomeView({
                 onClick={() => {
                   setApiTipDismissed(true);
                   try {
-                    sessionStorage.setItem("debridbox_api_tip_dismissed", "1");
+                    sessionStorage.setItem("debridrelay_api_tip_dismissed", "1");
                   } catch {
                     // ignore
                   }

@@ -1,15 +1,15 @@
 <div align="center">
 
-<img src="docs/images/logo.png" width="92" height="92" alt="DebridBox Logo" />
+<img src="docs/images/logo.png" width="92" height="92" alt="DebridRelay Logo" />
 
-<h1>DebridBox</h1>
+<h1>DebridRelay</h1>
 
 <p>
-  <a href="https://github.com/AbdullahAlsubhi/DebridBox/releases/latest">
-    <img src="https://img.shields.io/github/v/release/AbdullahAlsubhi/DebridBox?style=for-the-badge&label=RELEASES&color=151518&labelColor=151518&logo=github&logoColor=E78A4E" alt="Releases" />
+  <a href="https://github.com/AbdullahAlsubhi/DebridRelay/releases/latest">
+    <img src="https://img.shields.io/github/v/release/AbdullahAlsubhi/DebridRelay?style=for-the-badge&label=RELEASES&color=151518&labelColor=151518&logo=github&logoColor=E78A4E" alt="Releases" />
   </a>
-  <a href="https://x.com/DebridBox">
-    <img src="https://img.shields.io/badge/TWITTER_%2F_X-%40DebridBox-151518?style=for-the-badge&logo=x&logoColor=EAE0CC&labelColor=151518" alt="Follow @DebridBox on X" />
+  <a href="https://x.com/DebridRelay">
+    <img src="https://img.shields.io/badge/TWITTER_%2F_X-%40DebridRelay-151518?style=for-the-badge&logo=x&logoColor=EAE0CC&labelColor=151518" alt="Follow @DebridRelay on X" />
   </a>
   <a href="#quick-install">
     <img src="https://img.shields.io/badge/INSTALL-1--LINE-151518?style=for-the-badge&logo=windowsterminal&logoColor=E78A4E&labelColor=151518" alt="Quick Install" />
@@ -29,13 +29,13 @@
 
 <br />
 
-<img src="docs/images/banner.png" width="100%" alt="DebridBox — 3 Apps in 1: Search, Debrid Cloud, and 32x Rust Downloader" />
+<img src="docs/images/banner.png" width="100%" alt="DebridRelay — 3 Apps in 1: Search, Debrid Cloud, and 32x Rust Downloader" />
 
 </div>
 
 <br />
 
-DebridBox replaces the clunky three-step workflow of browsing torrent sites, pasting magnets into a Debrid web dashboard, and copying links into an external download manager. Search across your indexers with live **Instant Cached** indicators, manage your Debrid cloud, pull down files at full line speed over up to 32 parallel connections, and auto-sync subtitles — all inside one fast native app.
+DebridRelay replaces the clunky three-step workflow of browsing torrent sites, pasting magnets into a Debrid web dashboard, and copying links into an external download manager. Search across your indexers with live **Instant Cached** indicators, manage your Debrid cloud, pull down files at full line speed over up to 32 parallel connections, and auto-sync subtitles — all inside one fast native app.
 
 ---
 
@@ -46,23 +46,23 @@ DebridBox replaces the clunky three-step workflow of browsing torrent sites, pas
 Run this one-liner in **PowerShell** to download the latest Windows release, verify its SHA-256 checksum, and install silently:
 
 ```powershell
-irm https://raw.githubusercontent.com/AbdullahAlsubhi/DebridBox/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/AbdullahAlsubhi/DebridRelay/main/install.ps1 | iex
 ```
 
 ### Linux (AppImage)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/AbdullahAlsubhi/DebridBox/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/AbdullahAlsubhi/DebridRelay/main/install.sh | sh
 ```
 
 ### Direct Downloads
 
 | Platform | Packages | Download |
 |---|---|---|
-| **Windows (x64)** | NSIS Installer (`*-setup.exe`) · MSI (`*.msi`) | [Latest Release](https://github.com/AbdullahAlsubhi/DebridBox/releases/latest) |
-| **Linux (x86_64)** | `*.AppImage` · `*.deb` (Debian/Ubuntu) · `*.rpm` (Fedora/RHEL/openSUSE) | [Latest Release](https://github.com/AbdullahAlsubhi/DebridBox/releases/latest) |
-| **Android (arm64-v8a)** | Signed `*_android_arm64-v8a.apk` (Android 7.0+) | [Latest Release](https://github.com/AbdullahAlsubhi/DebridBox/releases/latest) |
-| **Verification** | `SHA256SUMS.txt` | [Checksums](https://github.com/AbdullahAlsubhi/DebridBox/releases/latest) |
+| **Windows (x64)** | NSIS Installer (`*-setup.exe`) · MSI (`*.msi`) | [Latest Release](https://github.com/AbdullahAlsubhi/DebridRelay/releases/latest) |
+| **Linux (x86_64)** | `*.AppImage` · `*.deb` (Debian/Ubuntu) · `*.rpm` (Fedora/RHEL/openSUSE) | [Latest Release](https://github.com/AbdullahAlsubhi/DebridRelay/releases/latest) |
+| **Android (arm64-v8a)** | Signed `*_android_arm64-v8a.apk` (Android 7.0+) | [Latest Release](https://github.com/AbdullahAlsubhi/DebridRelay/releases/latest) |
+| **Verification** | `SHA256SUMS.txt` | [Checksums](https://github.com/AbdullahAlsubhi/DebridRelay/releases/latest) |
 
 ---
 
@@ -90,16 +90,16 @@ curl -fsSL https://raw.githubusercontent.com/AbdullahAlsubhi/DebridBox/main/inst
     <th align="center">Full Arabic RTL &amp; 8 Built-In Languages</th>
   </tr>
   <tr>
-    <td><img src="docs/images/screen-home.png" alt="DebridBox Home dashboard combining Search, live Downloads, and Cloud" /></td>
-    <td><img src="docs/images/screen-arabic-rtl.png" alt="DebridBox in full right-to-left Arabic interface" /></td>
+    <td><img src="docs/images/screen-home.png" alt="DebridRelay Home dashboard combining Search, live Downloads, and Cloud" /></td>
+    <td><img src="docs/images/screen-arabic-rtl.png" alt="DebridRelay in full right-to-left Arabic interface" /></td>
   </tr>
 </table>
 
 ---
 
-## Why DebridBox?
+## Why DebridRelay?
 
-| Traditional 3-App Workflow | DebridBox (All-in-One) |
+| Traditional 3-App Workflow | DebridRelay (All-in-One) |
 |---|---|
 | Open browser tabs across multiple torrent sites | **Unified Search** with instant deduplication, quality/language filters & live **Cached** badges |
 | Copy magnet links into your Debrid web dashboard | **1-Click Send & Download** supporting TorBox, Real-Debrid, AllDebrid & Premiumize |
@@ -139,7 +139,7 @@ curl -fsSL https://raw.githubusercontent.com/AbdullahAlsubhi/DebridBox/main/inst
 ## Optional System Dependencies
 
 - **Python 3** *(optional, Desktop only — for running qBittorrent `.py` search plugins)*: Install from [python.org](https://www.python.org/downloads/) or via `winget install Python.Python.3.13` / `sudo apt install python3`. Not needed if you use **Torznab (Jackett / Prowlarr)**.
-- **FFmpeg** *(optional — for audio-based subtitle AutoSync)*: Install via `winget install Gyan.FFmpeg`, `sudo apt install ffmpeg`, or `sudo pacman -S ffmpeg`; DebridBox detects it automatically from `PATH`.
+- **FFmpeg** *(optional — for audio-based subtitle AutoSync)*: Install via `winget install Gyan.FFmpeg`, `sudo apt install ffmpeg`, or `sudo pacman -S ffmpeg`; DebridRelay detects it automatically from `PATH`.
 - **HatchZip** *(optional — for low-disk-space in-place archive extraction)*: Available at [hatchzip.dev](https://hatchzip.dev).
 
 ---
@@ -158,8 +158,8 @@ curl -fsSL https://raw.githubusercontent.com/AbdullahAlsubhi/DebridBox/main/inst
 ### Build Commands
 
 ```bash
-git clone https://github.com/AbdullahAlsubhi/DebridBox.git
-cd DebridBox
+git clone https://github.com/AbdullahAlsubhi/DebridRelay.git
+cd DebridRelay
 
 # Install frontend dependencies
 npm ci
@@ -181,12 +181,12 @@ npx tauri android build --apk --target aarch64
 
 ## Legal & Disclaimer
 
-DebridBox is a general-purpose download manager, Debrid cloud client, and extensible search interface. It does **not** host, store, index, or distribute copyrighted content and ships only with open-source distribution indexing (LinuxTracker) plus support for user-configured Torznab endpoints and user-installed qBittorrent-compatible search plugins. Users are solely responsible for complying with applicable copyright laws and the terms of service of any third-party providers or plugins they choose to use.
+DebridRelay is a general-purpose download manager, Debrid cloud client, and extensible search interface. It does **not** host, store, index, or distribute copyrighted content and ships only with open-source distribution indexing (LinuxTracker) plus support for user-configured Torznab endpoints and user-installed qBittorrent-compatible search plugins. Users are solely responsible for complying with applicable copyright laws and the terms of service of any third-party providers or plugins they choose to use.
 
 ---
 
 ## Community & License
 
-- Follow updates on X (Twitter): **[@DebridBox](https://x.com/DebridBox)**
-- Report issues & feature requests: [GitHub Issues](https://github.com/AbdullahAlsubhi/DebridBox/issues)
+- Follow updates on X (Twitter): **[@DebridRelay](https://x.com/DebridRelay)**
+- Report issues & feature requests: [GitHub Issues](https://github.com/AbdullahAlsubhi/DebridRelay/issues)
 - Licensed under the [MIT License](LICENSE).

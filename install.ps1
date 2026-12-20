@@ -1,6 +1,6 @@
-# DebridBox Windows Installer (1-line PowerShell installer)
-# Usage: irm https://raw.githubusercontent.com/AbdullahAlsubhi/DebridBox/main/install.ps1 | iex
-# Optional env vars: DEBRIDBOX_VERSION="0.8.0", DEBRIDBOX_NO_LAUNCH="1", DEBRIDBOX_DRY_RUN="1"
+# DebridRelay Windows Installer (1-line PowerShell installer)
+# Usage: irm https://raw.githubusercontent.com/AbdullahAlsubhi/DebridRelay/main/install.ps1 | iex
+# Optional env vars: DEBRIDRELAY_VERSION="0.11.1", DEBRIDRELAY_NO_LAUNCH="1", DEBRIDRELAY_DRY_RUN="1"
 
 $ErrorActionPreference = "Stop"
 
@@ -19,7 +19,7 @@ function Write-Warn([string]$Msg) {
     Write-Host $Msg -ForegroundColor Yellow
 }
 
-function Install-DebridBox {
+function Install-DebridRelay {
     param(
         [string]$TargetVersion = "",
         [switch]$SkipLaunch,
@@ -28,8 +28,8 @@ function Install-DebridBox {
 
     Write-Host ""
     Write-Host "  ================================================" -ForegroundColor DarkYellow
-    Write-Host "    DebridBox Installer (Windows x64)" -ForegroundColor Yellow
-    Write-Host "    https://github.com/AbdullahAlsubhi/DebridBox" -ForegroundColor DarkGray
+    Write-Host "    DebridRelay Installer (Windows x64)" -ForegroundColor Yellow
+    Write-Host "    https://github.com/AbdullahAlsubhi/DebridRelay" -ForegroundColor DarkGray
     Write-Host "  ================================================" -ForegroundColor DarkYellow
     Write-Host ""
 
@@ -39,10 +39,10 @@ function Install-DebridBox {
     } catch {}
 
     if (-not [Environment]::Is64BitOperatingSystem) {
-        throw "DebridBox requires 64-bit Windows (x64)."
+        throw "DebridRelay requires 64-bit Windows (x64)."
     }
 
-    $repo = "AbdullahAlsubhi/DebridBox"
+    $repo = "AbdullahAlsubhi/DebridRelay"
     $apiUrl = if ([string]::IsNullOrWhiteSpace($TargetVersion)) {
         "https://api.github.com/repos/$repo/releases/latest"
     } else {
@@ -51,7 +51,7 @@ function Install-DebridBox {
     }
 
     $headers = @{
-        "User-Agent" = "DebridBox-PowerShell-Installer"
+        "User-Agent" = "DebridRelay-PowerShell-Installer"
         "Accept"     = "application/vnd.github+json"
     }
 
@@ -69,9 +69,9 @@ function Install-DebridBox {
     $sumsAsset = $release.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1
 
     $sizeMb = [math]::Round(($setupAsset.size / 1MB), 2)
-    Write-Ok "Found DebridBox $tagName ($($setupAsset.name), $sizeMb MB)"
+    Write-Ok "Found DebridRelay $tagName ($($setupAsset.name), $sizeMb MB)"
 
-    $tempDir = Join-Path $env:TEMP ("DebridBox-Install-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+    $tempDir = Join-Path $env:TEMP ("DebridRelay-Install-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
     New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
 
     try {
@@ -127,47 +127,47 @@ function Install-DebridBox {
         }
 
         # Stop running instance cleanly before upgrading
-        $running = Get-Process -Name "debridbox" -ErrorAction SilentlyContinue
+        $running = Get-Process -Name "debridrelay" -ErrorAction SilentlyContinue
         if ($running) {
-            Write-Step "Closing running DebridBox instance..."
+            Write-Step "Closing running DebridRelay instance..."
             $running | Stop-Process -Force -ErrorAction SilentlyContinue
             Start-Sleep -Milliseconds 600
         }
 
-        Write-Step "Installing DebridBox $tagName..."
+        Write-Step "Installing DebridRelay $tagName..."
         $proc = Start-Process -FilePath $setupPath -ArgumentList "/S","/UPDATE" -PassThru -Wait
         if ($proc.ExitCode -ne 0) {
             throw "Installer exited with code $($proc.ExitCode)."
         }
 
-        $installedExe = Join-Path $env:LOCALAPPDATA "DebridBox\debridbox.exe"
+        $installedExe = Join-Path $env:LOCALAPPDATA "DebridRelay\debridrelay.exe"
         if (-not (Test-Path -LiteralPath $installedExe)) {
             throw "Installation finished, but $installedExe was not found."
         }
 
         # Refresh Windows shell icon cache so new/updated taskbar & shortcut icons display immediately
         try {
-            if (-not ("DebridBoxShellRefresh" -as [type])) {
+            if (-not ("DebridRelayShellRefresh" -as [type])) {
                 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
-public static class DebridBoxShellRefresh {
+public static class DebridRelayShellRefresh {
     [DllImport("shell32.dll")]
     public static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 }
 "@ -ErrorAction SilentlyContinue
             }
-            [DebridBoxShellRefresh]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+            [DebridRelayShellRefresh]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
         } catch {}
 
         Write-Host ""
-        Write-Ok "DebridBox $tagName installed successfully!"
+        Write-Ok "DebridRelay $tagName installed successfully!"
         Write-Host "       Location : $installedExe" -ForegroundColor DarkGray
         Write-Host "       Tip      : Open Search -> Search plugins... to add qBittorrent plugins or Jackett/Prowlarr." -ForegroundColor DarkGray
         Write-Host ""
 
         if (-not $SkipLaunch) {
-            Write-Step "Launching DebridBox..."
+            Write-Step "Launching DebridRelay..."
             Start-Process -FilePath $installedExe
         }
     } finally {
@@ -177,8 +177,8 @@ public static class DebridBoxShellRefresh {
     }
 }
 
-$targetVer = if ($env:DEBRIDBOX_VERSION) { $env:DEBRIDBOX_VERSION } else { "" }
-$skipLaunch = ($env:DEBRIDBOX_NO_LAUNCH -eq "1" -or $env:DEBRIDBOX_NO_LAUNCH -eq "true")
-$dryRun = ($env:DEBRIDBOX_DRY_RUN -eq "1" -or $env:DEBRIDBOX_DRY_RUN -eq "true")
+$targetVer = if ($env:DEBRIDRELAY_VERSION) { $env:DEBRIDRELAY_VERSION } else { "" }
+$skipLaunch = ($env:DEBRIDRELAY_NO_LAUNCH -eq "1" -or $env:DEBRIDRELAY_NO_LAUNCH -eq "true")
+$dryRun = ($env:DEBRIDRELAY_DRY_RUN -eq "1" -or $env:DEBRIDRELAY_DRY_RUN -eq "true")
 
-Install-DebridBox -TargetVersion $targetVer -SkipLaunch:$skipLaunch -CheckOnly:$dryRun
+Install-DebridRelay -TargetVersion $targetVer -SkipLaunch:$skipLaunch -CheckOnly:$dryRun

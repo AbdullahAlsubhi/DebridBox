@@ -5,7 +5,13 @@
 //! On Android and other platforms where app-private sandbox storage is already used, gracefully
 //! reports `is_supported() == false` so SQLite continues working seamlessly.
 
-pub const SENTINEL: &str = "__DEBRIDBOX_KEYCHAIN__";
+pub const SENTINEL: &str = "__DEBRIDRELAY_KEYCHAIN__";
+pub const LEGACY_SENTINEL: &str = "__DEBRIDBOX_KEYCHAIN__";
+
+/// Returns `true` if `val` is either the current or legacy keychain sentinel.
+pub fn is_sentinel(val: &str) -> bool {
+    val == SENTINEL || val == LEGACY_SENTINEL
+}
 
 /// Returns `true` when OS-native credential storage is active on this platform.
 /// Disabled under `#[cfg(test)]` so automated unit tests never touch real user credentials.
@@ -13,7 +19,7 @@ pub fn is_supported() -> bool {
     !cfg!(test) && imp::is_supported()
 }
 
-/// Saves `value` under `DebridBox/<name>`. Deletes the credential if `value` is empty.
+/// Saves `value` under `DebridRelay/<name>`. Deletes the credential if `value` is empty.
 /// Returns `true` if persisted in the OS keychain (so the caller can store `SENTINEL` in SQLite).
 pub fn save_secret(name: &str, value: &str) -> bool {
     if !is_supported() {
@@ -27,7 +33,7 @@ pub fn save_secret(name: &str, value: &str) -> bool {
     imp::write(name, trimmed)
 }
 
-/// Reads the secret stored under `DebridBox/<name>`, if present.
+/// Reads the secret stored under `DebridRelay/<name>`, if present.
 pub fn read_secret(name: &str) -> Option<String> {
     if !is_supported() {
         return None;
@@ -35,7 +41,7 @@ pub fn read_secret(name: &str) -> Option<String> {
     imp::read(name)
 }
 
-/// Removes the secret stored under `DebridBox/<name>`.
+/// Removes the secret stored under `DebridRelay/<name>`.
 pub fn delete_secret(name: &str) {
     if !is_supported() {
         return;
@@ -91,7 +97,34 @@ mod imp {
     }
 
     fn target(name: &str) -> String {
+        format!("DebridRelay/{name}")
+    }
+
+    fn legacy_target(name: &str) -> String {
         format!("DebridBox/{name}")
+    }
+
+    fn read_raw(target_name: &str) -> Option<String> {
+        let tgt = wide(target_name);
+        let mut ptr: *mut CredentialW = std::ptr::null_mut();
+        let ok = unsafe { CredReadW(tgt.as_ptr(), CRED_TYPE_GENERIC, 0, &mut ptr) };
+        if ok == 0 || ptr.is_null() {
+            return None;
+        }
+        let res = unsafe {
+            let cred = &*ptr;
+            if cred.credential_blob.is_null() || cred.credential_blob_size == 0 {
+                None
+            } else {
+                let slice = std::slice::from_raw_parts(
+                    cred.credential_blob,
+                    cred.credential_blob_size as usize,
+                );
+                String::from_utf8(slice.to_vec()).ok()
+            }
+        };
+        unsafe { CredFree(ptr.cast()) };
+        res
     }
 
     pub fn is_supported() -> bool {
@@ -105,7 +138,7 @@ mod imp {
             return false;
         }
         let mut tgt = wide(&target(name));
-        let mut user = wide("DebridBox");
+        let mut user = wide("DebridRelay");
         let mut blob = bytes.to_vec();
         let cred = CredentialW {
             flags: 0,
@@ -129,32 +162,23 @@ mod imp {
     }
 
     pub fn read(name: &str) -> Option<String> {
-        let tgt = wide(&target(name));
-        let mut ptr: *mut CredentialW = std::ptr::null_mut();
-        let ok = unsafe { CredReadW(tgt.as_ptr(), CRED_TYPE_GENERIC, 0, &mut ptr) };
-        if ok == 0 || ptr.is_null() {
-            return None;
+        if let Some(val) = read_raw(&target(name)) {
+            return Some(val);
         }
-        let res = unsafe {
-            let cred = &*ptr;
-            if cred.credential_blob.is_null() || cred.credential_blob_size == 0 {
-                None
-            } else {
-                let slice = std::slice::from_raw_parts(
-                    cred.credential_blob,
-                    cred.credential_blob_size as usize,
-                );
-                String::from_utf8(slice.to_vec()).ok()
-            }
-        };
-        unsafe { CredFree(ptr.cast()) };
-        res
+        // Seamless one-time migration from legacy DebridBox Credential Manager entries
+        if let Some(legacy_val) = read_raw(&legacy_target(name)) {
+            let _ = write(name, &legacy_val);
+            return Some(legacy_val);
+        }
+        None
     }
 
     pub fn delete(name: &str) {
-        let tgt = wide(&target(name));
-        unsafe {
-            let _ = CredDeleteW(tgt.as_ptr(), CRED_TYPE_GENERIC, 0);
+        for t in [target(name), legacy_target(name)] {
+            let tgt = wide(&t);
+            unsafe {
+                let _ = CredDeleteW(tgt.as_ptr(), CRED_TYPE_GENERIC, 0);
+            }
         }
     }
 }
@@ -182,7 +206,7 @@ mod tests {
 
     #[test]
     fn windows_credential_manager_roundtrip() {
-        let key = format!("test-debridbox-{}", uuid::Uuid::new_v4());
+        let key = format!("test-debridrelay-{}", uuid::Uuid::new_v4());
         assert!(imp::write(&key, "tb_secret_token_12345"));
         assert_eq!(imp::read(&key).as_deref(), Some("tb_secret_token_12345"));
         imp::delete(&key);
