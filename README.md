@@ -23,19 +23,19 @@
 </p>
 
 <p>
-  <strong>3 apps in 1 — Search, Debrid Cloud, and a 32-connection Rust download manager.</strong><br />
-  Native, lightweight, and open-source — built with <strong>Rust + Tauri v2</strong> for <strong>Windows, Linux, and Android</strong>.
+  <strong>A fast, native Rust + Tauri v2 desktop &amp; mobile client for multi-source search, Debrid cloud management, and high-speed multi-connection downloads.</strong><br />
+  Lightweight and open-source — built for <strong>Windows, Linux, and Android</strong>.
 </p>
 
 <br />
 
-<img src="docs/images/banner.png" width="100%" alt="DebridRelay — 3 Apps in 1: Search, Debrid Cloud, and 32x Rust Downloader" />
+<img src="docs/images/banner.png" width="100%" alt="DebridRelay — Multi-Source Search, Debrid Cloud Manager, and 32-Connection Rust Downloader" />
 
 </div>
 
 <br />
 
-DebridRelay replaces the clunky three-step workflow of browsing torrent sites, pasting magnets into a Debrid web dashboard, and copying links into an external download manager. Search across your indexers with live **Instant Cached** indicators, manage your Debrid cloud, pull down files at full line speed over up to 32 parallel connections, and auto-sync subtitles — all inside one fast native app.
+DebridRelay brings multi-source plugin search, Debrid cloud management, direct media playback, and a segmented Rust download manager into a single native desktop and mobile application. Query your configured search plugins or Torznab feeds with live **Instant Cached** status indicators, manage your cloud library across TorBox, Real-Debrid, AllDebrid, and Premiumize, stream directly to **VLC / mpv**, pull down files over up to **32 parallel connections** with SQLite-backed pause/resume, and auto-sync subtitles — all from one unified interface.
 
 ---
 
@@ -74,8 +74,8 @@ curl -fsSL https://raw.githubusercontent.com/AbdullahAlsubhi/DebridRelay/main/in
     <th width="50%" align="center">qBittorrent Plugins &amp; Torznab Manager</th>
   </tr>
   <tr>
-    <td><img src="docs/images/screen-search.png" alt="Instant-Cache Search with 4K, Dolby Vision, HDR10+ and Search Plugins button" /></td>
-    <td><img src="docs/images/screen-plugins.png" alt="Search Plugins modal supporting qBittorrent .py plugins, Check for updates, and Torznab" /></td>
+    <td><img src="docs/images/screen-search.png" alt="Instant-Cache Search displaying open-source Linux ISOs and Creative Commons 4K media with Search Plugins button" /></td>
+    <td><img src="docs/images/screen-plugins.png" alt="Search Plugins modal supporting user-installed qBittorrent .py plugins and Torznab endpoints" /></td>
   </tr>
   <tr>
     <th align="center">Multi-Connection Rust Downloads &amp; Subtitles</th>
@@ -99,46 +99,43 @@ curl -fsSL https://raw.githubusercontent.com/AbdullahAlsubhi/DebridRelay/main/in
 
 ## Why DebridRelay?
 
-| Traditional 3-App Workflow | DebridRelay (All-in-One) |
+| Separate Tools Workflow | DebridRelay (Unified Native Client) |
 |---|---|
-| Open browser tabs across multiple torrent sites | **Unified Search** with instant deduplication, quality/language filters & live **Cached** badges |
-| Copy magnet links into your Debrid web dashboard | **1-Click Send & Download** supporting TorBox, Real-Debrid, AllDebrid & Premiumize |
-| Paste unrestricted links into a separate download manager | **Built-in 1–32 Connection Rust Downloader** with byte-exact pause/resume & auto link refresh |
-| Manually hunt for & re-time subtitles | **Automatic Subtitle Fetch & Audio-VAD AutoSync** directly inside the app |
+| Switching between separate search tools and indexers | **Extensible Plugin Search** with deduplication, quality/language filters &amp; live **Instant Cached** status indicators |
+| Managing multiple Debrid web dashboards in the browser | **Multi-Provider Cloud Manager** supporting TorBox, Real-Debrid, AllDebrid &amp; Premiumize with 1-click **VLC / mpv** streaming |
+| Copying direct links into an external download manager | **32-Connection Segmented Rust Engine** with SQLite-persisted byte-exact pause/resume &amp; automatic link refresh |
+| Manually searching for and re-timing subtitle tracks | **Built-In Subtitle Fetch &amp; Audio-VAD AutoSync** directly alongside your downloads |
 
 ---
 
 ## Key Features
 
-- **Multi-Debrid Cloud Manager**
+- **Multi-Provider Debrid Cloud Manager**
   - Unified `DebridProvider` backend supporting **TorBox**, **Real-Debrid**, **AllDebrid**, and **Premiumize**.
-  - Switch between multiple accounts in one click, inspect individual files inside torrents or remote `.zip` archives over HTTP byte-range, copy direct links, or stream straight to **MPV / VLC** (and Android video players).
-- **qBittorrent Search Plugins + Torznab (Jackett / Prowlarr)**
-  - Ships clean out of the box with **LinuxTracker** (open-source Linux/BSD ISO tracker).
-  - Click **Search plugins...** right inside the Search view on **Windows, Linux, and Android** to:
-    - Click **Check for updates** to sync plugins from qBittorrent's official plugin registry (Android bundles Python 3.13 natively — no PC or Jackett required; desktop requires system Python 3).
-    - **Import from qBittorrent** (`nova3/engines`) in one click on desktop.
-    - Install any `.py` search plugin by **URL** (GitHub / `plugins.qbittorrent.org` links supported) or **local `.py` file**.
-    - Connect **Jackett / Prowlarr (Torznab)** with automatic local server detection.
-- **High-Speed Multi-Connection Rust Downloader**
-  - Segmented parallel HTTP `206 Partial Content` engine (1–32 connections, dynamic work-stealing, NTFS sparse allocation on Windows, 64-byte resume overlap verification).
-  - Byte-exact Pause & Resume persisted across restarts, automatic Debrid signed-link refresh on expiry, queue concurrency limits, global speed cap, SHA-256/MD5 verification, optional HatchZip archive extraction, and post-download Sleep/Shutdown actions.
-- **Subtitles & Audio AutoSync**
-  - Automatic multi-language subtitle search, backup/restore, manual timing shift, and optional audio-VAD timing sync when system **FFmpeg** is installed.
-- **12 Built-In Dark Themes & Seamless In-App Updates**
+  - Switch between multiple user-configured accounts in one click, inspect individual files inside cloud jobs or remote `.zip` archives over HTTP byte-range, copy direct links, or stream straight to **VLC / mpv** (and native Android video players).
+- **Extensible Plugin-Based Search (qBittorrent Plugins + Torznab)**
+  - Ships clean out of the box with **LinuxTracker** (open-source Linux &amp; BSD distribution ISO index).
+  - Open **Search plugins...** right inside the Search view on **Windows, Linux, and Android** to:
+    - Install user-selected qBittorrent-compatible `.py` search plugins by **URL**, **local file**, or plugin registry sync (Android bundles Python 3.13 natively; desktop uses system Python 3).
+    - Import existing plugins from a local qBittorrent installation (`nova3/engines`) in one click on desktop.
+    - Connect custom **Torznab** endpoints (**Jackett / Prowlarr**) with automatic local server detection.
+- **32-Connection Segmented Rust Download Engine**
+  - Parallel HTTP `206 Partial Content` downloader (1–32 connections, dynamic work-stealing, NTFS sparse allocation on Windows, 64-byte resume overlap verification).
+  - SQLite-persisted byte-exact **Pause &amp; Resume** across restarts, automatic Debrid link refresh on expiry, queue concurrency limits, global speed cap, SHA-256/MD5 checksum verification, optional HatchZip archive extraction, and post-download Sleep/Shutdown actions.
+- **Subtitle Fetch &amp; Audio AutoSync**
+  - Multi-language subtitle lookup, backup/restore, manual timing offset, and optional audio-VAD subtitle auto-sync when system **FFmpeg** is installed.
+- **8 Built-In Languages (Full Arabic RTL) &amp; 12 Dark Themes**
+  - Native support for English, **العربية** (full right-to-left layout), Español, Русский, Français, Deutsch, Português, and Türkçe.
   - Ships with **Matte Graphite** as the default theme plus **11 additional dark presets** (True OLED Black, Catppuccin, Dracula, Everforest, Gruvbox Material, Monokai, Nord, One Dark Pro, Tokyo Night, Solarized Dark, and Vesper).
-  - Automatic update checks with **1-click in-place upgrades** (Windows silent `/S /UPDATE`, Linux AppImage atomic swap, and persistent-signed Android APK updates — no manual uninstall needed) plus direct API key setup links for every Debrid provider.
-- **8 Built-In Languages**
-  - English, **العربية** (full RTL layout), Español, Русский, Français, Deutsch, Português, and Türkçe.
-- **Cross-Platform & Responsive**
+- **Cross-Platform &amp; Seamless In-App Updates**
   - **Windows** (`x64` NSIS / MSI), **Linux** (`AppImage` / `.deb` / `.rpm` with native `mpv`/`vlc`, Wayland/X11 clipboard, `systemctl`, XDG handlers), and **Android** (`arm64-v8a` APK with foreground download service and adaptive icons).
-  - Scales smoothly from compact windows and mobile screens up to 1080p / 1440p / 4K fullscreen displays.
+  - Built-in release checks with **1-click in-place upgrades** (Windows silent `/S /UPDATE`, Linux AppImage atomic swap, and signed Android APK updates) and responsive scaling up to 1440p / 4K fullscreen displays.
 
 ---
 
 ## Optional System Dependencies
 
-- **Python 3** *(optional, Desktop only — for running qBittorrent `.py` search plugins)*: Install from [python.org](https://www.python.org/downloads/) or via `winget install Python.Python.3.13` / `sudo apt install python3`. Not needed if you use **Torznab (Jackett / Prowlarr)**.
+- **Python 3** *(optional, Desktop only — for running user-installed qBittorrent-compatible `.py` search plugins)*: Install from [python.org](https://www.python.org/downloads/) or via `winget install Python.Python.3.13` / `sudo apt install python3`. Not needed if you use **Torznab (Jackett / Prowlarr)**.
 - **FFmpeg** *(optional — for audio-based subtitle AutoSync)*: Install via `winget install Gyan.FFmpeg`, `sudo apt install ffmpeg`, or `sudo pacman -S ffmpeg`; DebridRelay detects it automatically from `PATH`.
 - **HatchZip** *(optional — for low-disk-space in-place archive extraction)*: Available at [hatchzip.dev](https://hatchzip.dev).
 
@@ -179,14 +176,16 @@ npx tauri android build --apk --target aarch64
 
 ---
 
-## Legal & Disclaimer
+## Community &amp; License
 
-DebridRelay is a general-purpose download manager, Debrid cloud client, and extensible search interface. It does **not** host, store, index, or distribute copyrighted content and ships only with open-source distribution indexing (LinuxTracker) plus support for user-configured Torznab endpoints and user-installed qBittorrent-compatible search plugins. Users are solely responsible for complying with applicable copyright laws and the terms of service of any third-party providers or plugins they choose to use.
+- Follow updates on X (Twitter): **[@DebridRelay](https://x.com/DebridRelay)**
+- Report issues &amp; feature requests: [GitHub Issues](https://github.com/AbdullahAlsubhi/DebridRelay/issues)
+- Licensed under the [MIT License](LICENSE).
 
 ---
 
-## Community & License
+## Legal &amp; Disclaimer
 
-- Follow updates on X (Twitter): **[@DebridRelay](https://x.com/DebridRelay)**
-- Report issues & feature requests: [GitHub Issues](https://github.com/AbdullahAlsubhi/DebridRelay/issues)
-- Licensed under the [MIT License](LICENSE).
+DebridRelay does **not** host, store, index, or distribute any media or files. It is a local, open-source client application for user-provided API keys, user-configured Torznab endpoints, and user-installed search plugins. Users are solely responsible for complying with all applicable laws and the terms of service of any third-party services or plugins they choose to connect.
+
+*DebridRelay is an independent open-source project and is not affiliated with, endorsed by, or sponsored by TorBox, Real-Debrid, AllDebrid, Premiumize, qBittorrent, Jackett, or Prowlarr.*
