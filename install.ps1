@@ -1,21 +1,6 @@
-﻿<#
-.SYNOPSIS
-    DebridBox Windows Installer (1-line PowerShell installer)
-.DESCRIPTION
-    Downloads the latest DebridBox Windows installer from GitHub Releases,
-    verifies its SHA-256 checksum against SHA256SUMS.txt, installs it silently
-    for the current user, and refreshes the Windows icon cache.
-.EXAMPLE
-    irm https://raw.githubusercontent.com/AbdullahAlsubhi/DebridBox/main/install.ps1 | iex
-.EXAMPLE
-    .\install.ps1 -NoLaunch
-#>
-[CmdletBinding()]
-param(
-    [string]$Version = "",
-    [switch]$NoLaunch,
-    [switch]$DryRun
-)
+﻿# DebridBox Windows Installer (1-line PowerShell installer)
+# Usage: irm https://raw.githubusercontent.com/AbdullahAlsubhi/DebridBox/main/install.ps1 | iex
+# Optional env vars: DEBRIDBOX_VERSION="0.8.0", DEBRIDBOX_NO_LAUNCH="1", DEBRIDBOX_DRY_RUN="1"
 
 $ErrorActionPreference = "Stop"
 
@@ -192,4 +177,8 @@ public static class DebridBoxShellRefresh {
     }
 }
 
-Install-DebridBox -TargetVersion $Version -SkipLaunch:$NoLaunch -CheckOnly:$DryRun
+$targetVer = if ($env:DEBRIDBOX_VERSION) { $env:DEBRIDBOX_VERSION } else { "" }
+$skipLaunch = ($env:DEBRIDBOX_NO_LAUNCH -eq "1" -or $env:DEBRIDBOX_NO_LAUNCH -eq "true")
+$dryRun = ($env:DEBRIDBOX_DRY_RUN -eq "1" -or $env:DEBRIDBOX_DRY_RUN -eq "true")
+
+Install-DebridBox -TargetVersion $targetVer -SkipLaunch:$skipLaunch -CheckOnly:$dryRun
