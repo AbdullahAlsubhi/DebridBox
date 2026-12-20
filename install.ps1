@@ -1,4 +1,4 @@
-﻿# DebridBox Windows Installer (1-line PowerShell installer)
+# DebridBox Windows Installer (1-line PowerShell installer)
 # Usage: irm https://raw.githubusercontent.com/AbdullahAlsubhi/DebridBox/main/install.ps1 | iex
 # Optional env vars: DEBRIDBOX_VERSION="0.8.0", DEBRIDBOX_NO_LAUNCH="1", DEBRIDBOX_DRY_RUN="1"
 
@@ -122,7 +122,7 @@ function Install-DebridBox {
         }
 
         if ($CheckOnly) {
-            Write-Ok "DryRun complete — download and SHA-256 verification succeeded."
+            Write-Ok "DryRun complete -- download and SHA-256 verification succeeded."
             return
         }
 
