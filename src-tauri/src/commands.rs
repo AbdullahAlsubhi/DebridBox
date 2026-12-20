@@ -1350,11 +1350,14 @@ struct UpdateProgressPayload {
 
 #[tauri::command]
 pub fn show_main_window(app: AppHandle) {
+    #[cfg(desktop)]
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
     }
+    #[cfg(not(desktop))]
+    let _ = app;
 }
 
 #[tauri::command]
