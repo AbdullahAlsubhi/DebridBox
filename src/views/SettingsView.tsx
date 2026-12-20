@@ -686,7 +686,7 @@ export const SettingsView = memo(function SettingsView({
               dir="ltr"
               className="rounded border border-[#D4BE98]/14 bg-[#D4BE98]/[0.04] px-2 py-0.5 text-[10px] font-mono text-[#99896E]"
             >
-              v0.10.1
+              v0.10.2
             </span>
           </div>
 

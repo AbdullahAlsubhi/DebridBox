@@ -1155,45 +1155,26 @@ export const SearchView = memo(function SearchView({
               <BrandMark size={38} />
             </div>
             <h2 className="text-base font-semibold text-white">
-              {t("search.emptyTitle")}
+              {t("nav.search")}
             </h2>
-            <p className="mt-1.5 max-w-lg text-xs text-slate-400 leading-relaxed">
-              {t("search.emptyDesc1")}{" "}
-              <span dir="ltr" className="text-indigo-300 font-medium">Jackett / Prowlarr</span>{" "}
-              {t("search.emptyDesc2")}{" "}
-              <span className="text-emerald-300 font-medium">{t("search.torboxCache")}</span>.
-            </p>
             {onOpenSearchPlugins && engines.filter((e) => e.enabled).length <= 1 && (
-              <div className="mt-4 w-full max-w-lg rounded-xl border border-[#E78A4E]/30 bg-[#E78A4E]/[0.08] px-4 py-3 text-start space-y-2.5">
-                <div className="flex items-start gap-2.5">
-                  <Puzzle className="h-4 w-4 text-[#E78A4E] shrink-0 mt-0.5" />
-                  <div className="space-y-0.5">
-                    <div className="text-xs font-semibold text-[#EAE0CC]">
-                      {t("plugins.fewSourcesTitle")}
-                    </div>
-                    <p className="text-[11px] text-[#D4BE98]/85 leading-relaxed">
-                      {t("plugins.fewSourcesDesc")}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onOpenSearchPlugins(false)}
-                    className="db-press inline-flex items-center gap-1.5 rounded-lg bg-[#E78A4E] hover:bg-[#F09B63] px-3 py-1.5 text-xs font-semibold text-[#1B1B1E] cursor-pointer"
-                  >
-                    <Puzzle className="h-3.5 w-3.5" />
-                    <span>{t("plugins.button")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenSearchPlugins(true)}
-                    className="db-press inline-flex items-center gap-1.5 rounded-lg border border-[#D4BE98]/22 bg-[#222226] hover:bg-[#2A2A2F] px-3 py-1.5 text-xs font-medium text-[#EAE0CC] cursor-pointer"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5 text-[#E78A4E]" />
-                    <span>{t("plugins.checkUpdates")}</span>
-                  </button>
-                </div>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenSearchPlugins(false)}
+                  className="db-press inline-flex items-center gap-1.5 rounded-lg bg-[#E78A4E] hover:bg-[#F09B63] px-3.5 py-2 text-xs font-semibold text-[#1B1B1E] cursor-pointer"
+                >
+                  <Puzzle className="h-3.5 w-3.5" />
+                  <span>{t("plugins.button")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenSearchPlugins(true)}
+                  className="db-press inline-flex items-center gap-1.5 rounded-lg border border-[#D4BE98]/22 bg-[#222226] hover:bg-[#2A2A2F] px-3.5 py-2 text-xs font-medium text-[#EAE0CC] cursor-pointer"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 text-[#E78A4E]" />
+                  <span>{t("plugins.checkUpdates")}</span>
+                </button>
               </div>
             )}
             <div className="mt-5 flex flex-wrap justify-center gap-2">

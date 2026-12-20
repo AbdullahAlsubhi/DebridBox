@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -66,6 +66,8 @@ export function SearchPluginsModal({
   const [installingUrl, setInstallingUrl] = useState(false);
   const [importingQbit, setImportingQbit] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const checkingRef = useRef(false);
+  const autoCheckedRef = useRef(false);
   const [updateReport, setUpdateReport] = useState<PluginUpdateReport | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -129,7 +131,8 @@ export function SearchPluginsModal({
   }, [open, onClose]);
 
   const handleCheckUpdates = useCallback(async () => {
-    if (checkingUpdates) return;
+    if (checkingRef.current) return;
+    checkingRef.current = true;
     setCheckingUpdates(true);
     setUpdateReport(null);
     try {
@@ -151,12 +154,18 @@ export function SearchPluginsModal({
     } catch (e) {
       onNotify("error", t("plugins.updateFailed"), String(e));
     } finally {
+      checkingRef.current = false;
       setCheckingUpdates(false);
     }
-  }, [checkingUpdates, loadAll, onEnginesChanged, onNotify, t]);
+  }, [loadAll, onEnginesChanged, onNotify, t]);
 
   useEffect(() => {
-    if (open && initialCheckUpdates) {
+    if (!open) {
+      autoCheckedRef.current = false;
+      return;
+    }
+    if (initialCheckUpdates && !autoCheckedRef.current) {
+      autoCheckedRef.current = true;
       handleCheckUpdates();
     }
   }, [open, initialCheckUpdates, handleCheckUpdates]);
