@@ -23,6 +23,8 @@ import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -514,6 +516,61 @@ object AndroidBridge {
         val act = currentActivity?.get() ?: return
         act.runOnUiThread {
             act.applyThemeBars(isOled)
+        }
+    }
+
+    private val pythonInitLock = Any()
+
+    private fun ensurePython(context: Context): Python {
+        synchronized(pythonInitLock) {
+            if (!Python.isStarted()) {
+                Python.start(AndroidPlatform(context.applicationContext))
+            }
+        }
+        return Python.getInstance()
+    }
+
+    @JvmStatic
+    fun getPythonVersion(context: Context): String {
+        return try {
+            val py = ensurePython(context)
+            val host = py.getModule("dbx_plugin_host")
+            host.callAttr("get_version").toString()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    @JvmStatic
+    fun inspectPythonPlugin(context: Context, pluginPath: String): String {
+        return try {
+            val py = ensurePython(context)
+            val host = py.getModule("dbx_plugin_host")
+            host.callAttr("inspect_plugin", pluginPath).toString()
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("ok", false)
+                put("error", e.message ?: e.javaClass.simpleName)
+            }.toString()
+        }
+    }
+
+    @JvmStatic
+    fun runPythonPluginSearch(
+        context: Context,
+        pluginPath: String,
+        query: String,
+        category: String
+    ): String {
+        return try {
+            val py = ensurePython(context)
+            val host = py.getModule("dbx_plugin_host")
+            host.callAttr("run_search", pluginPath, query, category).toString()
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("ok", false)
+                put("error", e.message ?: e.javaClass.simpleName)
+            }.toString()
         }
     }
 

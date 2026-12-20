@@ -115,11 +115,11 @@ curl -fsSL https://raw.githubusercontent.com/AbdullahAlsubhi/DebridBox/main/inst
   - Switch between multiple accounts in one click, inspect individual files inside torrents or remote `.zip` archives over HTTP byte-range, copy direct links, or stream straight to **MPV / VLC** (and Android video players).
 - **qBittorrent Search Plugins + Torznab (Jackett / Prowlarr)**
   - Ships clean out of the box with **LinuxTracker** (open-source Linux/BSD ISO tracker).
-  - Click **Search plugins...** right inside the Search view to:
-    - Click **Check for updates** to sync plugins from qBittorrent's official plugin registry (desktop, requires Python 3).
-    - **Import from qBittorrent** (`nova3/engines`) in one click.
-    - Install any `.py` search plugin by **URL** (GitHub links supported) or **local `.py` file**.
-    - Connect **Jackett / Prowlarr (Torznab)** with automatic local server detection — works natively on **Windows, Linux, and Android** with zero Python needed.
+  - Click **Search plugins...** right inside the Search view on **Windows, Linux, and Android** to:
+    - Click **Check for updates** to sync plugins from qBittorrent's official plugin registry (Android bundles Python 3.13 natively — no PC or Jackett required; desktop requires system Python 3).
+    - **Import from qBittorrent** (`nova3/engines`) in one click on desktop.
+    - Install any `.py` search plugin by **URL** (GitHub / `plugins.qbittorrent.org` links supported) or **local `.py` file**.
+    - Connect **Jackett / Prowlarr (Torznab)** with automatic local server detection.
 - **High-Speed Multi-Connection Rust Downloader**
   - Segmented parallel HTTP `206 Partial Content` engine (1–32 connections, dynamic work-stealing, NTFS sparse allocation on Windows, 64-byte resume overlap verification).
   - Byte-exact Pause & Resume persisted across restarts, automatic Debrid signed-link refresh on expiry, queue concurrency limits, global speed cap, SHA-256/MD5 verification, optional HatchZip archive extraction, and post-download Sleep/Shutdown actions.

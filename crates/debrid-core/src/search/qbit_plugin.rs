@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -428,7 +429,49 @@ pub fn find_python_invocation() -> Option<PythonInvocation> {
     }
 }
 
+/// Optional embedded Python 3 runner (used on Android via Chaquopy so qBittorrent `.py` plugins
+/// work natively with zero external Python installation).
+pub trait EmbeddedPythonRunner: Send + Sync {
+    fn python_version(&self) -> Option<String>;
+    fn inspect_plugin(&self, plugin_path: &Path) -> std::result::Result<String, String>;
+    fn run_plugin_search(
+        &self,
+        plugin_path: &Path,
+        query: &str,
+        category: &str,
+    ) -> std::result::Result<String, String>;
+}
+
+static EMBEDDED_PYTHON_RUNNER: OnceLock<Arc<dyn EmbeddedPythonRunner>> = OnceLock::new();
+
+pub fn register_embedded_python_runner(runner: Arc<dyn EmbeddedPythonRunner>) {
+    let _ = EMBEDDED_PYTHON_RUNNER.set(runner);
+}
+
+#[derive(Debug, Deserialize)]
+struct EmbeddedInspectEnvelope {
+    ok: bool,
+    meta: Option<InspectedPluginMeta>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EmbeddedSearchEnvelope {
+    ok: bool,
+    #[serde(default)]
+    results: Vec<RawPluginResult>,
+    error: Option<String>,
+}
+
 pub fn detect_python_runtime() -> PythonRuntimeStatus {
+    if let Some(runner) = EMBEDDED_PYTHON_RUNNER.get() {
+        let ver = runner.python_version();
+        return PythonRuntimeStatus {
+            available: ver.is_some(),
+            command: Some("embedded-python".into()),
+            version: ver,
+            supported_platform: true,
+        };
+    }
     let supported_platform = !cfg!(target_os = "android");
     if !supported_platform {
         return PythonRuntimeStatus {
@@ -580,6 +623,20 @@ async fn inspect_plugin_with_python(
     app_data_dir: &Path,
     plugin_path: &Path,
 ) -> Option<InspectedPluginMeta> {
+    if let Some(runner) = EMBEDDED_PYTHON_RUNNER.get() {
+        let runner = Arc::clone(runner);
+        let path = plugin_path.to_path_buf();
+        let raw_json = tokio::time::timeout(
+            Duration::from_secs(8),
+            tokio::task::spawn_blocking(move || runner.inspect_plugin(&path)),
+        )
+        .await
+        .ok()?
+        .ok()?
+        .ok()?;
+        let env: EmbeddedInspectEnvelope = serde_json::from_str(&raw_json).ok()?;
+        return if env.ok { env.meta } else { None };
+    }
     let py = find_python_invocation()?;
     let runner = ensure_runtime_files(app_data_dir).ok()?;
 
@@ -768,7 +825,13 @@ pub async fn install_plugin_from_url(
     raw_url: &str,
 ) -> Result<SearchPluginInfo> {
     let url = normalize_plugin_url(raw_url);
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("udp://") || lower.ends_with("/announce") {
+        return Err(DebridError::Other(
+            "That is a BitTorrent tracker announce URL, not a search plugin. Paste a .py search plugin URL from https://plugins.qbittorrent.org instead.".into(),
+        ));
+    }
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
         return Err(DebridError::Other(
             "Plugin URL must start with http:// or https://".into(),
         ));
@@ -1275,6 +1338,60 @@ fn category_to_qbit(cat: SearchCategory) -> &'static str {
     }
 }
 
+fn convert_raw_plugin_results(
+    raw_items: Vec<RawPluginResult>,
+    source_id: &str,
+    source_name: &str,
+) -> Vec<SearchResult> {
+    let mut results = Vec::new();
+    for raw in raw_items {
+        let title = raw.name.trim().to_string();
+        let link = raw.link.trim().to_string();
+        if title.is_empty() || link.is_empty() {
+            continue;
+        }
+        let info_hash = extract_any_info_hash(&link);
+        let details_url = if !raw.desc_link.trim().is_empty() {
+            Some(raw.desc_link.trim().to_string())
+        } else if !raw.engine_url.trim().is_empty() {
+            Some(raw.engine_url.trim().to_string())
+        } else {
+            None
+        };
+        let torrent_url = if link.starts_with("http://") || link.starts_with("https://") {
+            Some(link.clone())
+        } else {
+            None
+        };
+
+        results.push(SearchResult {
+            id: if info_hash.len() == 40 {
+                info_hash.clone()
+            } else {
+                format!("{}:{}", source_id, results.len())
+            },
+            title,
+            magnet: link,
+            torrent_url,
+            info_hash,
+            size: parse_plugin_size(&raw.size),
+            seeders: parse_non_negative_u32(&raw.seeds),
+            leechers: parse_non_negative_u32(&raw.leech),
+            source: source_name.to_string(),
+            source_id: source_id.to_string(),
+            source_ids: vec![source_id.to_string()],
+            category: String::new(),
+            languages: Vec::new(),
+            media_tags: Vec::new(),
+            published_at: parse_pub_date(&raw.pub_date),
+            details_url,
+            cached: None,
+            cached_provider: None,
+        });
+    }
+    results
+}
+
 pub struct QbitPluginProvider {
     plugin: SearchPluginInfo,
     app_data_dir: PathBuf,
@@ -1330,6 +1447,34 @@ impl SearchProvider for QbitPluginProvider {
     }
 
     async fn search(&self, query: &str, category: SearchCategory) -> Result<Vec<SearchResult>> {
+        let source_id = self.id();
+        let source_name = self.plugin.name.clone();
+
+        if let Some(runner) = EMBEDDED_PYTHON_RUNNER.get() {
+            let runner = Arc::clone(runner);
+            let plugin_path = PathBuf::from(&self.plugin.file_path);
+            let q = query.to_string();
+            let cat = category_to_qbit(category).to_string();
+            let raw_json = tokio::time::timeout(
+                Duration::from_secs(14),
+                tokio::task::spawn_blocking(move || runner.run_plugin_search(&plugin_path, &q, &cat)),
+            )
+            .await
+            .map_err(|_| DebridError::Other(format!("Plugin {} timed out", source_name)))?
+            .map_err(|e| DebridError::Other(format!("Plugin task failed: {e}")))?
+            .map_err(DebridError::Other)?;
+
+            let env: EmbeddedSearchEnvelope = serde_json::from_str(&raw_json)
+                .map_err(|e| DebridError::Other(format!("Invalid plugin response: {e}")))?;
+            let results = convert_raw_plugin_results(env.results, &source_id, &source_name);
+            if results.is_empty() && !env.ok {
+                return Err(DebridError::Other(
+                    env.error.unwrap_or_else(|| "Plugin returned an error".into()),
+                ));
+            }
+            return Ok(results);
+        }
+
         let py = find_python_invocation().ok_or_else(|| {
             DebridError::Other("Python 3 is required to run .py search plugins.".into())
         })?;
@@ -1357,62 +1502,12 @@ impl SearchProvider for QbitPluginProvider {
         })?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let source_id = self.id();
-        let source_name = self.plugin.name.clone();
-        let mut results = Vec::new();
-
-        for line in stdout.lines() {
-            let Some(json_str) = line.strip_prefix("__DBX_RES__:") else {
-                continue;
-            };
-            let Ok(raw) = serde_json::from_str::<RawPluginResult>(json_str) else {
-                continue;
-            };
-            let title = raw.name.trim().to_string();
-            let link = raw.link.trim().to_string();
-            if title.is_empty() || link.is_empty() {
-                continue;
-            }
-            let info_hash = extract_any_info_hash(&link);
-            let details_url = if !raw.desc_link.trim().is_empty() {
-                Some(raw.desc_link.trim().to_string())
-            } else if !raw.engine_url.trim().is_empty() {
-                Some(raw.engine_url.trim().to_string())
-            } else {
-                None
-            };
-
-            let torrent_url = if link.starts_with("http://") || link.starts_with("https://") {
-                Some(link.clone())
-            } else {
-                None
-            };
-
-            results.push(SearchResult {
-                id: if info_hash.len() == 40 {
-                    info_hash.clone()
-                } else {
-                    format!("{}:{}", source_id, results.len())
-                },
-                title,
-                magnet: link,
-                torrent_url,
-                info_hash,
-                size: parse_plugin_size(&raw.size),
-                seeders: parse_non_negative_u32(&raw.seeds),
-                leechers: parse_non_negative_u32(&raw.leech),
-                source: source_name.clone(),
-                source_id: source_id.clone(),
-                source_ids: vec![source_id.clone()],
-                category: String::new(),
-                languages: Vec::new(),
-                media_tags: Vec::new(),
-                published_at: parse_pub_date(&raw.pub_date),
-                details_url,
-                cached: None,
-                cached_provider: None,
-            });
-        }
+        let raw_items: Vec<RawPluginResult> = stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix("__DBX_RES__:"))
+            .filter_map(|json_str| serde_json::from_str::<RawPluginResult>(json_str).ok())
+            .collect();
+        let results = convert_raw_plugin_results(raw_items, &source_id, &source_name);
 
         if results.is_empty() && !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

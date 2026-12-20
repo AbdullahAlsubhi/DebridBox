@@ -61,7 +61,7 @@ export function SearchPluginsModal({
   const [loading, setLoading] = useState(false);
 
   const [showInstall, setShowInstall] = useState(false);
-  const [installTab, setInstallTab] = useState<InstallTab>(isAndroid ? "torznab" : "url");
+  const [installTab, setInstallTab] = useState<InstallTab>("url");
   const [urlInput, setUrlInput] = useState("");
   const [installingUrl, setInstallingUrl] = useState(false);
   const [importingQbit, setImportingQbit] = useState(false);
@@ -107,9 +107,9 @@ export function SearchPluginsModal({
   useEffect(() => {
     if (!open) return;
     setUpdateReport(null);
-    setInstallTab(isAndroid ? "torznab" : "url");
+    setInstallTab("url");
     loadAll();
-  }, [open, isAndroid, loadAll]);
+  }, [open, loadAll]);
 
   // Auto-open the install panel on fresh clean installs (only 1 built-in engine and 0 plugins/indexers)
   useEffect(() => {
@@ -156,10 +156,10 @@ export function SearchPluginsModal({
   }, [checkingUpdates, loadAll, onEnginesChanged, onNotify, t]);
 
   useEffect(() => {
-    if (open && initialCheckUpdates && !isAndroid) {
+    if (open && initialCheckUpdates) {
       handleCheckUpdates();
     }
-  }, [open, initialCheckUpdates, isAndroid, handleCheckUpdates]);
+  }, [open, initialCheckUpdates, handleCheckUpdates]);
 
   if (!open) return null;
 
@@ -401,27 +401,21 @@ export function SearchPluginsModal({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {isAndroid ? (
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4BE98]/18 bg-[#222226] px-2.5 py-1 text-[11px] font-medium text-[#D4BE98]">
-                <Server className="h-3.5 w-3.5 text-[#E78A4E]" />
-                {t("plugins.androidTorznabOnly")}
-              </span>
-            ) : pythonStatus?.available ? (
+            {pythonStatus?.available ? (
               <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#E78A4E]/30 bg-[#E78A4E]/10 px-2.5 py-1 text-[11px] font-medium text-[#E78A4E]">
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 {t("plugins.pythonReady", { version: pythonStatus.version ?? "Python 3" })}
               </span>
-            ) : pythonStatus ? (
-              <a
-                href="https://www.python.org/downloads/"
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D86F5B]/40 bg-[#D86F5B]/12 px-2.5 py-1 text-[11px] font-medium text-[#EBB8AD] hover:bg-[#D86F5B]/20"
+            ) : pythonStatus && !isAndroid ? (
+              <button
+                type="button"
+                onClick={() => api.openExternalUrl("https://www.python.org/downloads/")}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D86F5B]/40 bg-[#D86F5B]/12 px-2.5 py-1 text-[11px] font-medium text-[#EBB8AD] hover:bg-[#D86F5B]/20 cursor-pointer"
               >
                 <AlertTriangle className="h-3.5 w-3.5" />
                 <span>{t("plugins.pythonMissing")}</span>
                 <ExternalLink className="h-3 w-3 opacity-80" />
-              </a>
+              </button>
             ) : null}
 
             <button
@@ -626,20 +620,18 @@ export function SearchPluginsModal({
             <div className="db-banner-enter rounded-xl border border-[#E78A4E]/28 bg-[#222226] p-4 space-y-3.5">
               {/* Install method tabs */}
               <div className="flex flex-wrap items-center gap-1.5 border-b border-[#D4BE98]/10 pb-2.5">
-                {!isAndroid && (
-                  <button
-                    type="button"
-                    onClick={() => setInstallTab("url")}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
-                      installTab === "url"
-                        ? "bg-[#E78A4E]/16 text-[#E78A4E] border border-[#E78A4E]/35"
-                        : "text-[#99896E] hover:text-[#EAE0CC] border border-transparent"
-                    }`}
-                  >
-                    <Globe className="h-3.5 w-3.5" />
-                    <span>{t("plugins.tabUrlFile")}</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setInstallTab("url")}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
+                    installTab === "url"
+                      ? "bg-[#E78A4E]/16 text-[#E78A4E] border border-[#E78A4E]/35"
+                      : "text-[#99896E] hover:text-[#EAE0CC] border border-transparent"
+                  }`}
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                  <span>{t("plugins.tabUrlFile")}</span>
+                </button>
                 {!isAndroid && (
                   <button
                     type="button"
@@ -674,7 +666,7 @@ export function SearchPluginsModal({
               </div>
 
               {/* Tab 1: URL / Local .py */}
-              {installTab === "url" && !isAndroid && (
+              {installTab === "url" && (
                 <form onSubmit={handleInstallFromUrl} className="space-y-3">
                   <div>
                     <label className="block text-[11px] font-medium text-[#D4BE98] mb-1.5">
@@ -703,15 +695,17 @@ export function SearchPluginsModal({
                       <span>{installingUrl ? t("plugins.installing") : t("plugins.installUrl")}</span>
                     </button>
 
-                    <button
-                      type="button"
-                      disabled={installingUrl}
-                      onClick={handleBrowseLocalPy}
-                      className="db-press inline-flex items-center gap-1.5 rounded-lg border border-[#D4BE98]/18 bg-[#161619] hover:bg-[#2A2A2F] px-3.5 py-2 text-xs font-medium text-[#D4BE98] cursor-pointer"
-                    >
-                      <FolderOpen className="h-3.5 w-3.5" />
-                      <span>{t("plugins.browseLocal")}</span>
-                    </button>
+                    {!isAndroid && (
+                      <button
+                        type="button"
+                        disabled={installingUrl}
+                        onClick={handleBrowseLocalPy}
+                        className="db-press inline-flex items-center gap-1.5 rounded-lg border border-[#D4BE98]/18 bg-[#161619] hover:bg-[#2A2A2F] px-3.5 py-2 text-xs font-medium text-[#D4BE98] cursor-pointer"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        <span>{t("plugins.browseLocal")}</span>
+                      </button>
+                    )}
                   </div>
                 </form>
               )}
@@ -861,16 +855,15 @@ export function SearchPluginsModal({
             <p>{t("plugins.legalWarning")}</p>
             <p>
               {t("plugins.morePluginsPrefix")}{" "}
-              <a
-                href="https://plugins.qbittorrent.org"
-                target="_blank"
-                rel="noreferrer"
+              <button
+                type="button"
+                onClick={() => api.openExternalUrl("https://plugins.qbittorrent.org")}
                 dir="ltr"
-                className="text-[#E78A4E] hover:underline inline-flex items-center gap-1"
+                className="text-[#E78A4E] hover:underline inline-flex items-center gap-1 cursor-pointer"
               >
                 https://plugins.qbittorrent.org
                 <ExternalLink className="h-3 w-3" />
-              </a>
+              </button>
             </p>
           </div>
         </div>
@@ -887,23 +880,21 @@ export function SearchPluginsModal({
               <span>{t("plugins.installNew")}</span>
             </button>
 
-            {!isAndroid && (
-              <button
-                type="button"
-                disabled={checkingUpdates}
-                onClick={handleCheckUpdates}
-                className="db-press inline-flex items-center gap-1.5 rounded-lg border border-[#D4BE98]/22 bg-[#222226] hover:bg-[#2A2A2F] px-3.5 py-2 text-xs font-medium text-[#EAE0CC] disabled:opacity-50 cursor-pointer"
-              >
-                {checkingUpdates ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E78A4E]" />
-                ) : (
-                  <RefreshCw className="h-3.5 w-3.5 text-[#E78A4E]" />
-                )}
-                <span>
-                  {checkingUpdates ? t("plugins.checkingUpdates") : t("plugins.checkUpdates")}
-                </span>
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={checkingUpdates}
+              onClick={handleCheckUpdates}
+              className="db-press inline-flex items-center gap-1.5 rounded-lg border border-[#D4BE98]/22 bg-[#222226] hover:bg-[#2A2A2F] px-3.5 py-2 text-xs font-medium text-[#EAE0CC] disabled:opacity-50 cursor-pointer"
+            >
+              {checkingUpdates ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E78A4E]" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5 text-[#E78A4E]" />
+              )}
+              <span>
+                {checkingUpdates ? t("plugins.checkingUpdates") : t("plugins.checkUpdates")}
+              </span>
+            </button>
           </div>
 
           <button

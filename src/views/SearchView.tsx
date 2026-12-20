@@ -1185,16 +1185,14 @@ export const SearchView = memo(function SearchView({
                     <Puzzle className="h-3.5 w-3.5" />
                     <span>{t("plugins.button")}</span>
                   </button>
-                  {!isAndroid && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenSearchPlugins(true)}
-                      className="db-press inline-flex items-center gap-1.5 rounded-lg border border-[#D4BE98]/22 bg-[#222226] hover:bg-[#2A2A2F] px-3 py-1.5 text-xs font-medium text-[#EAE0CC] cursor-pointer"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5 text-[#E78A4E]" />
-                      <span>{t("plugins.checkUpdates")}</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => onOpenSearchPlugins(true)}
+                    className="db-press inline-flex items-center gap-1.5 rounded-lg border border-[#D4BE98]/22 bg-[#222226] hover:bg-[#2A2A2F] px-3 py-1.5 text-xs font-medium text-[#EAE0CC] cursor-pointer"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5 text-[#E78A4E]" />
+                    <span>{t("plugins.checkUpdates")}</span>
+                  </button>
                 </div>
               </div>
             )}

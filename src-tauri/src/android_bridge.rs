@@ -98,6 +98,10 @@ mod imp {
             context: global_ctx,
             bridge_class: cls_global,
         });
+
+        debrid_core::search::qbit_plugin::register_embedded_python_runner(
+            std::sync::Arc::new(AndroidEmbeddedPythonRunner),
+        );
     }
 
     fn load_app_class(
@@ -482,6 +486,95 @@ mod imp {
             .map_err(|e| format!("setOledTheme: {e}"))?;
             Ok(())
         });
+    }
+
+    pub fn get_python_version() -> Option<String> {
+        with_bridge(|env, cls, ctx| {
+            let out = env
+                .call_static_method(
+                    cls,
+                    "getPythonVersion",
+                    "(Landroid/content/Context;)Ljava/lang/String;",
+                    &[JValue::Object(ctx)],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| format!("getPythonVersion: {e}"))?;
+            Ok(jstring_to_option(env, out).filter(|s| !s.trim().is_empty()))
+        })
+        .ok()
+        .flatten()
+    }
+
+    pub fn inspect_python_plugin(plugin_path: &str) -> Result<String, String> {
+        with_bridge(|env, cls, ctx| {
+            let jpath = env
+                .new_string(plugin_path)
+                .map_err(|e| format!("new_string: {e}"))?;
+            let out = env
+                .call_static_method(
+                    cls,
+                    "inspectPythonPlugin",
+                    "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
+                    &[JValue::Object(ctx), JValue::Object(&jpath)],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| format!("inspectPythonPlugin: {e}"))?;
+            jstring_to_option(env, out).ok_or_else(|| "Empty response from Python".into())
+        })
+    }
+
+    pub fn run_python_plugin_search(
+        plugin_path: &str,
+        query: &str,
+        category: &str,
+    ) -> Result<String, String> {
+        with_bridge(|env, cls, ctx| {
+            let jpath = env
+                .new_string(plugin_path)
+                .map_err(|e| format!("new_string: {e}"))?;
+            let jq = env
+                .new_string(query)
+                .map_err(|e| format!("new_string: {e}"))?;
+            let jcat = env
+                .new_string(category)
+                .map_err(|e| format!("new_string: {e}"))?;
+            let out = env
+                .call_static_method(
+                    cls,
+                    "runPythonPluginSearch",
+                    "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                    &[
+                        JValue::Object(ctx),
+                        JValue::Object(&jpath),
+                        JValue::Object(&jq),
+                        JValue::Object(&jcat),
+                    ],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| format!("runPythonPluginSearch: {e}"))?;
+            jstring_to_option(env, out).ok_or_else(|| "Empty response from Python".into())
+        })
+    }
+
+    struct AndroidEmbeddedPythonRunner;
+
+    impl debrid_core::search::qbit_plugin::EmbeddedPythonRunner for AndroidEmbeddedPythonRunner {
+        fn python_version(&self) -> Option<String> {
+            get_python_version()
+        }
+
+        fn inspect_plugin(&self, plugin_path: &std::path::Path) -> Result<String, String> {
+            inspect_python_plugin(&plugin_path.to_string_lossy())
+        }
+
+        fn run_plugin_search(
+            &self,
+            plugin_path: &std::path::Path,
+            query: &str,
+            category: &str,
+        ) -> Result<String, String> {
+            run_python_plugin_search(&plugin_path.to_string_lossy(), query, category)
+        }
     }
 
     /// Native JNI entry point called by `MainActivity.onResume` / `onPause` to gate WebView

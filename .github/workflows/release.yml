@@ -104,6 +104,10 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
@@ -216,11 +220,11 @@ jobs:
           - **Verification:** `SHA256SUMS.txt`
 
           ### Highlights
+          - **Android Search Plugins + Check for Updates (Bundled Python 3.13):** Android now bundles Python 3.13 + `certifi` via Chaquopy so you can tap **Search plugins... → Check for updates** or install any `.py` plugin URL from `plugins.qbittorrent.org` directly on your phone — no PC or Jackett required
           - **Instant Animated Boot Splash:** Inline startup logo appears immediately with zero blank screen on launch
           - **12 Built-In Dark Themes:** Matte Graphite (default) plus True OLED Black, Catppuccin, Dracula, Everforest, Gruvbox Material, Monokai, Nord, One Dark Pro, Tokyo Night, Solarized Dark, and Vesper
           - **Direct API Key Links:** One-click links to TorBox, Real-Debrid, AllDebrid, Premiumize, and SubDL API key pages right inside Settings
           - **Seamless In-App Updates (No Uninstall Required):** Automatic update banner with 1-click silent in-place Windows upgrade (`/S /UPDATE`), atomic Linux AppImage swap, and persistent-signed Android APK updates
-          - **Search Plugins + Torznab:** qBittorrent-compatible `.py` search plugins (`Check for updates`, 1-click qBittorrent import, URL/file install), Jackett/Prowlarr Torznab, and LinuxTracker
           - **32-Connection Rust Downloader & Subtitles:** Byte-exact pause/resume, automatic link refresh, 8 languages (including full Arabic RTL), and optional FFmpeg audio-VAD subtitle AutoSync
 
           ### Quick Install
