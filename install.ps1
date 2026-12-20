@@ -1,6 +1,6 @@
 # DebridRelay Windows Installer (1-line PowerShell installer)
 # Usage: irm https://raw.githubusercontent.com/AbdullahAlsubhi/DebridRelay/main/install.ps1 | iex
-# Optional env vars: DEBRIDRELAY_VERSION="0.11.1", DEBRIDRELAY_NO_LAUNCH="1", DEBRIDRELAY_DRY_RUN="1"
+# Optional env vars: DEBRIDRELAY_VERSION="0.12.0", DEBRIDRELAY_NO_LAUNCH="1", DEBRIDRELAY_DRY_RUN="1"
 
 $ErrorActionPreference = "Stop"
 
@@ -127,7 +127,7 @@ function Install-DebridRelay {
         }
 
         # Stop running instance cleanly before upgrading
-        $running = Get-Process -Name "debridrelay" -ErrorAction SilentlyContinue
+        $running = Get-Process -Name "debridrelay","debridbox" -ErrorAction SilentlyContinue
         if ($running) {
             Write-Step "Closing running DebridRelay instance..."
             $running | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -142,7 +142,12 @@ function Install-DebridRelay {
 
         $installedExe = Join-Path $env:LOCALAPPDATA "DebridRelay\debridrelay.exe"
         if (-not (Test-Path -LiteralPath $installedExe)) {
-            throw "Installation finished, but $installedExe was not found."
+            $legacyExe = Join-Path $env:LOCALAPPDATA "DebridBox\debridbox.exe"
+            if (($setupAsset.name -like "DebridBox_*") -and (Test-Path -LiteralPath $legacyExe)) {
+                $installedExe = $legacyExe
+            } else {
+                throw "Installation finished, but $installedExe was not found."
+            }
         }
 
         # Refresh Windows shell icon cache so new/updated taskbar & shortcut icons display immediately
