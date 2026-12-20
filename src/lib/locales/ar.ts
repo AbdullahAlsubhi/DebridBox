@@ -774,4 +774,11 @@ export const AR: Record<TranslationKey, string> = {
   "search.sourcesOk": "{count} يعمل",
   "search.sourcesFailed": "{count} فشل",
   "search.sourcesBtn": "المصادر",
+  "settings.aboutSupport": "حول التطبيق والدعم",
+  "settings.aboutTagline": "تطبيق مجاني ومفتوح المصدر للحاسوب والهاتف.",
+  "settings.supportKofi": "الدعم عبر Ko-fi",
+  "settings.githubSponsors": "رعاة GitHub",
+  "settings.github": "GitHub",
+  "settings.xAccount": "X (@DebridRelay)",
+  "settings.reportIssue": "الإبلاغ عن مشكلة",
 };

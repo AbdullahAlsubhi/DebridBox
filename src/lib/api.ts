@@ -1,3 +1,4 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -385,6 +386,13 @@ export const api = {
     invoke<string>("trigger_power_action", { action }),
   quitApp: () => invoke<void>("quit_app"),
   showMainWindow: () => invoke<void>("show_main_window"),
+  getAppVersion: async (): Promise<string | null> => {
+    try {
+      return await getVersion();
+    } catch {
+      return null;
+    }
+  },
   openExternalUrl: async (url: string): Promise<void> => {
     try {
       await openUrl(url);

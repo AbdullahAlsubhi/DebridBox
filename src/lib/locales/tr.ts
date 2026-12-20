@@ -774,4 +774,11 @@ export const TR: Record<TranslationKey, string> = {
   "search.sourcesOk": "{count} çalışıyor",
   "search.sourcesFailed": "{count} hatalı",
   "search.sourcesBtn": "Kaynaklar",
+  "settings.aboutSupport": "Hakkında ve Destek",
+  "settings.aboutTagline": "Masaüstü ve mobil için ücretsiz, açık kaynaklı istemci.",
+  "settings.supportKofi": "Ko-fi'de Destekle",
+  "settings.githubSponsors": "GitHub Sponsors",
+  "settings.github": "GitHub",
+  "settings.xAccount": "X (@DebridRelay)",
+  "settings.reportIssue": "Sorun Bildir",
 };

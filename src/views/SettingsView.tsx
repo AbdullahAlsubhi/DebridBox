@@ -1,16 +1,20 @@
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Activity,
+  Bug,
   CheckCircle2,
   ChevronDown,
   ClipboardCopy,
   ClipboardPaste,
+  Coffee,
   Download,
   ExternalLink,
   FileArchive,
   FileDown,
   FileUp,
   FolderOpen,
+  Github,
+  Heart,
   KeyRound,
   Loader2,
   Magnet,
@@ -29,6 +33,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
+import { BrandMark } from "../components/BrandMark";
 import type {
   AccountView,
   AppLanguage,
@@ -316,13 +321,31 @@ export const SettingsView = memo(function SettingsView({
   const [includeDebugFilenames, setIncludeDebugFilenames] = useState(false);
   const [debugPreview, setDebugPreview] = useState<string | null>(null);
   const [loadingDebug, setLoadingDebug] = useState(false);
+  const [appVersion, setAppVersion] = useState<string>(
+    initialUpdateResult?.current_version ?? ""
+  );
+
+  useEffect(() => {
+    let active = true;
+    api.getAppVersion().then((v) => {
+      if (active && v) setAppVersion(v);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     setDraft(settings);
   }, [settings]);
 
   useEffect(() => {
-    if (initialUpdateResult) setUpdateResult(initialUpdateResult);
+    if (initialUpdateResult) {
+      setUpdateResult(initialUpdateResult);
+      if (initialUpdateResult.current_version) {
+        setAppVersion((prev) => prev || initialUpdateResult.current_version);
+      }
+    }
   }, [initialUpdateResult]);
 
   const hasUnsavedChanges = useMemo(
@@ -682,12 +705,14 @@ export const SettingsView = memo(function SettingsView({
             <h2 className="text-base md:text-lg font-semibold text-[#EAE0CC] tracking-tight">
               {t("settings.title")}
             </h2>
-            <span
-              dir="ltr"
-              className="rounded border border-[#D4BE98]/14 bg-[#D4BE98]/[0.04] px-2 py-0.5 text-[10px] font-mono text-[#99896E]"
-            >
-              v0.11.1
-            </span>
+            {appVersion && (
+              <span
+                dir="ltr"
+                className="rounded border border-[#D4BE98]/14 bg-[#D4BE98]/[0.04] px-2 py-0.5 text-[10px] font-mono text-[#99896E]"
+              >
+                v{appVersion}
+              </span>
+            )}
           </div>
 
           <div
@@ -2147,6 +2172,92 @@ export const SettingsView = memo(function SettingsView({
                   </pre>
                 )}
               </DropdownCard>
+
+              <section className="rounded-xl border border-[#D4BE98]/12 bg-[#222226] p-4 space-y-3.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#99896E]">
+                  {t("settings.aboutSupport")}
+                </div>
+
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#D4BE98]/12 bg-[#161619]">
+                    <BrandMark size={26} />
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-[#EAE0CC] tracking-tight">
+                        DebridRelay
+                      </span>
+                      {appVersion && (
+                        <span
+                          dir="ltr"
+                          className="rounded border border-[#D4BE98]/14 bg-[#161619] px-1.5 py-0.5 text-[10px] font-mono text-[#99896E]"
+                        >
+                          v{appVersion}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#99896E]">
+                      {t("settings.aboutTagline")}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => api.openExternalUrl("https://ko-fi.com/debridrelay")}
+                    className="db-press inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#E78A4E]/40 bg-[#E78A4E]/15 hover:bg-[#E78A4E]/25 px-3 py-1.5 text-xs font-semibold text-[#E78A4E] transition-colors cursor-pointer"
+                  >
+                    <Coffee className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t("settings.supportKofi")}</span>
+                    <ExternalLink className="h-3 w-3 opacity-70 shrink-0" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      api.openExternalUrl("https://github.com/sponsors/AbdullahAlsubhi")
+                    }
+                    className={btnGhostCls}
+                  >
+                    <Heart className="h-3.5 w-3.5 text-[#E78A4E] shrink-0" />
+                    <span>{t("settings.githubSponsors")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      api.openExternalUrl("https://github.com/AbdullahAlsubhi/DebridRelay")
+                    }
+                    className={btnGhostCls}
+                  >
+                    <Github className="h-3.5 w-3.5 text-[#D4BE98] shrink-0" />
+                    <span>{t("settings.github")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => api.openExternalUrl("https://x.com/DebridRelay")}
+                    className={btnGhostCls}
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 fill-current text-[#D4BE98] shrink-0"
+                    >
+                      <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+                    </svg>
+                    <span dir="ltr">{t("settings.xAccount")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      api.openExternalUrl("https://github.com/AbdullahAlsubhi/DebridRelay/issues")
+                    }
+                    className={btnGhostCls}
+                  >
+                    <Bug className="h-3.5 w-3.5 text-[#99896E] shrink-0" />
+                    <span>{t("settings.reportIssue")}</span>
+                  </button>
+                </div>
+              </section>
             </>
           )}
         </div>

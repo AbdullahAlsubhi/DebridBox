@@ -774,4 +774,11 @@ export const PT: Record<TranslationKey, string> = {
   "search.sourcesOk": "{count} ok",
   "search.sourcesFailed": "{count} falharam",
   "search.sourcesBtn": "Fontes",
+  "settings.aboutSupport": "Sobre e apoio",
+  "settings.aboutTagline": "Cliente gratuito e de código aberto para desktop e celular.",
+  "settings.supportKofi": "Apoiar no Ko-fi",
+  "settings.githubSponsors": "GitHub Sponsors",
+  "settings.github": "GitHub",
+  "settings.xAccount": "X (@DebridRelay)",
+  "settings.reportIssue": "Relatar um problema",
 };

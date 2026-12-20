@@ -772,6 +772,13 @@ export const EN = {
   "search.sourcesOk": "{count} ok",
   "search.sourcesFailed": "{count} failed",
   "search.sourcesBtn": "Sources",
+  "settings.aboutSupport": "About & Support",
+  "settings.aboutTagline": "Free, open-source desktop & mobile client.",
+  "settings.supportKofi": "Support on Ko-fi",
+  "settings.githubSponsors": "GitHub Sponsors",
+  "settings.github": "GitHub",
+  "settings.xAccount": "X (@DebridRelay)",
+  "settings.reportIssue": "Report an Issue",
 } as const;
 
 export type TranslationKey = keyof typeof EN;
