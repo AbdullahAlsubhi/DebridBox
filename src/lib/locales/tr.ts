@@ -771,4 +771,7 @@ export const TR: Record<TranslationKey, string> = {
   "banner.updateNow": "Şimdi güncelle",
   "banner.updatingPct": "Güncelleniyor... %{pct}",
   "banner.installingUpdate": "Yükleniyor ve yeniden başlatılıyor...",
+  "search.sourcesOk": "{count} çalışıyor",
+  "search.sourcesFailed": "{count} hatalı",
+  "search.sourcesBtn": "Kaynaklar",
 };

@@ -771,4 +771,7 @@ export const AR: Record<TranslationKey, string> = {
   "banner.updateNow": "تحديث الآن",
   "banner.updatingPct": "جارٍ التحديث... {pct}%",
   "banner.installingUpdate": "جارٍ التثبيت وإعادة التشغيل...",
+  "search.sourcesOk": "{count} يعمل",
+  "search.sourcesFailed": "{count} فشل",
+  "search.sourcesBtn": "المصادر",
 };

@@ -771,4 +771,7 @@ export const PT: Record<TranslationKey, string> = {
   "banner.updateNow": "Atualizar agora",
   "banner.updatingPct": "Atualizando... {pct}%",
   "banner.installingUpdate": "Instalando e reiniciando...",
+  "search.sourcesOk": "{count} ok",
+  "search.sourcesFailed": "{count} falharam",
+  "search.sourcesBtn": "Fontes",
 };

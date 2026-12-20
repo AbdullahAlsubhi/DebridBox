@@ -67,6 +67,7 @@ declare global {
     __debridboxCloseDetailsDrawer?: () => boolean;
     __debridboxToggleDetailsDrawer?: () => void;
     __debridboxToggleSelectedDownload?: () => void;
+    __debridboxResetAndFocusSearch?: () => void;
     __debridboxSplashShownAt?: number;
   }
 }
@@ -1002,6 +1003,10 @@ export default function App() {
 
   const handleSelectSidebarTab = useCallback(
     (tab: NavTab) => {
+      if (tab === "search" && activeTabRef.current === "search") {
+        window.__debridboxResetAndFocusSearch?.();
+        return;
+      }
       navigateTab(tab);
       if (tab === "watchlist") {
         setWatchNewCount(0);

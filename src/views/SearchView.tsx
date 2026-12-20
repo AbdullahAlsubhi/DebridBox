@@ -3,6 +3,8 @@ import {
   ArrowDown,
   ArrowUp,
   Bookmark,
+  ChevronDown,
+  ChevronUp,
   Clock,
   CloudUpload,
   Copy,
@@ -392,6 +394,36 @@ export const SearchView = memo(function SearchView({
   const [busyHash, setBusyHash] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState<number>(INITIAL_PAGE_SIZE);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState<boolean>(false);
+  const [trackersExpanded, setTrackersExpanded] = useState<boolean>(false);
+
+  useEffect(() => {
+    window.__debridboxResetAndFocusSearch = () => {
+      setQuery("");
+      setResponse(null);
+      setActiveTrackerFilters(new Set());
+      setActiveQualityFilters(new Set());
+      setTextFilter("");
+      setCachedOnly(false);
+      setLanguageFilter("ALL");
+      setHistoryOpen(false);
+      setTrackersExpanded(false);
+      setMobileFiltersOpen(false);
+      // Focus synchronously inside the user tap gesture so Android WebView opens the keyboard immediately
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        if (isAndroid) {
+          el.click();
+        }
+        requestAnimationFrame(() => {
+          el.focus();
+        });
+      }
+    };
+    return () => {
+      delete window.__debridboxResetAndFocusSearch;
+    };
+  }, [isAndroid]);
 
   useEffect(() => {
     if (focusTrigger > 0) {
@@ -412,6 +444,7 @@ export const SearchView = memo(function SearchView({
     }
     setActiveTrackerFilters(new Set());
     setActiveQualityFilters(new Set());
+    setTrackersExpanded(false);
     setSearching(true);
     try {
       // Always fetch across all enabled engines with category="all" so switching category tabs
@@ -1064,79 +1097,124 @@ export const SearchView = memo(function SearchView({
           </div>
         )}
 
-        {/* Clickable Multi-Select Tracker Filter Chips (replaces old redundant Engines bar!) */}
-        {response && (
-          <div
-            className={`${
-              mobileFiltersOpen ? "flex" : "hidden md:flex"
-            } flex-wrap items-center gap-1.5 text-[11px] text-slate-400 pt-1`}
-          >
-            <span className="font-medium text-slate-300 tabular-nums me-1">
-              {t("search.resultsElapsed", {
-                count: formatPlural(lang, displayedResults.length, COUNT_RESULTS),
-                ms: response.elapsed_ms,
-              })}
-            </span>
+        {/* Compact Collapsible Tracker Summary Bar (expand on demand to filter by tracker) */}
+        {response && (() => {
+          const workingTrackers = response.provider_statuses.filter((s) => !s.error && s.count > 0);
+          const failedTrackers = response.provider_statuses.filter((s) => Boolean(s.error));
+          const sortedStatuses = [...response.provider_statuses].sort((a, b) => {
+            if (Boolean(a.error) !== Boolean(b.error)) return a.error ? 1 : -1;
+            return b.count - a.count;
+          });
+          return (
+            <div
+              className={`${
+                mobileFiltersOpen ? "flex" : "hidden md:flex"
+              } flex-col gap-2 text-[11px] text-slate-400 pt-1`}
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-slate-300 tabular-nums me-1">
+                  {t("search.resultsElapsed", {
+                    count: formatPlural(lang, displayedResults.length, COUNT_RESULTS),
+                    ms: response.elapsed_ms,
+                  })}
+                </span>
 
-            {activeTrackerFilters.size > 0 && (
-              <button
-                type="button"
-                onClick={() => setActiveTrackerFilters(new Set())}
-                className="inline-flex items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/20 px-2 py-0.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/30 cursor-pointer"
-              >
-                <X className="h-3 w-3" />
-                <span>{t("search.allTrackers")}</span>
-              </button>
-            )}
-
-            {response.provider_statuses.map((st) => {
-              const isSelected = activeTrackerFilters.has(st.id);
-              const isDimmed = activeTrackerFilters.size > 0 && !isSelected;
-              return (
                 <button
-                  key={st.id}
                   type="button"
-                  onClick={() => !st.error && st.count > 0 && toggleTrackerFilter(st.id)}
-                  title={
-                    st.error
-                      ? t("search.trackerErrTitle", { error: st.error })
-                      : t("search.trackerOkTitle", {
-                          name: st.name,
-                          count: formatPlural(lang, st.count, COUNT_ITEMS),
-                          ms: st.elapsed_ms,
-                        })
-                  }
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 border tabular-nums transition-colors ${
-                    st.error
-                      ? "border-rose-500/30 bg-rose-500/10 text-rose-300 cursor-default"
-                      : isSelected
-                      ? "border-indigo-400 bg-indigo-500/25 text-white font-semibold cursor-pointer shadow-sm"
-                      : st.count === 0
-                      ? "border-white/[0.05] bg-white/[0.02] text-slate-600 cursor-default"
-                      : isDimmed
-                      ? "border-white/[0.06] bg-white/[0.02] text-slate-500 hover:text-slate-200 cursor-pointer"
-                      : "border-white/[0.08] bg-white/[0.03] text-slate-300 hover:border-indigo-500/40 hover:bg-indigo-500/10 cursor-pointer"
+                  onClick={() => setTrackersExpanded((v) => !v)}
+                  aria-expanded={trackersExpanded}
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 tabular-nums transition-colors cursor-pointer ${
+                    trackersExpanded || activeTrackerFilters.size > 0
+                      ? "border-[#E78A4E]/40 bg-[#E78A4E]/12 text-[#EAE0CC]"
+                      : "border-white/[0.08] bg-white/[0.03] text-slate-300 hover:bg-white/[0.07]"
                   }`}
                 >
-                  <span>{st.name}:</span>
-                  <span className="font-semibold">
-                    {st.error ? t("search.errShort") : st.count}
+                  <span className="font-medium">{t("search.sourcesBtn")}</span>
+                  <span className="text-[#E78A4E] font-semibold">
+                    {t("search.sourcesOk", { count: workingTrackers.length })}
                   </span>
+                  {failedTrackers.length > 0 && (
+                    <>
+                      <span className="opacity-40">·</span>
+                      <span className="text-rose-300 font-medium">
+                        {t("search.sourcesFailed", { count: failedTrackers.length })}
+                      </span>
+                    </>
+                  )}
+                  {trackersExpanded ? (
+                    <ChevronUp className="h-3 w-3 opacity-80" />
+                  ) : (
+                    <ChevronDown className="h-3 w-3 opacity-80" />
+                  )}
                 </button>
-              );
-            })}
 
-            {!activeAccount && (
-              <button
-                onClick={onGoToSettings}
-                className="ms-auto inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 underline underline-offset-2 cursor-pointer"
-              >
-                <Zap className="h-3 w-3 shrink-0" />
-                <span>{t("search.addTorboxKeyHint")}</span>
-              </button>
-            )}
-          </div>
-        )}
+                {activeTrackerFilters.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTrackerFilters(new Set())}
+                    className="inline-flex items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/20 px-2 py-0.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/30 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                    <span>
+                      {t("search.allTrackers")} ({activeTrackerFilters.size})
+                    </span>
+                  </button>
+                )}
+
+                {!activeAccount && (
+                  <button
+                    onClick={onGoToSettings}
+                    className="ms-auto inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 underline underline-offset-2 cursor-pointer"
+                  >
+                    <Zap className="h-3 w-3 shrink-0" />
+                    <span>{t("search.addTorboxKeyHint")}</span>
+                  </button>
+                )}
+              </div>
+
+              {trackersExpanded && (
+                <div className="db-banner-enter flex flex-wrap items-center gap-1.5 rounded-lg border border-white/[0.07] bg-white/[0.02] p-2">
+                  {sortedStatuses.map((st) => {
+                    const isSelected = activeTrackerFilters.has(st.id);
+                    const isDimmed = activeTrackerFilters.size > 0 && !isSelected;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => !st.error && st.count > 0 && toggleTrackerFilter(st.id)}
+                        title={
+                          st.error
+                            ? t("search.trackerErrTitle", { error: st.error })
+                            : t("search.trackerOkTitle", {
+                                name: st.name,
+                                count: formatPlural(lang, st.count, COUNT_ITEMS),
+                                ms: st.elapsed_ms,
+                              })
+                        }
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 border tabular-nums transition-colors ${
+                          st.error
+                            ? "border-rose-500/30 bg-rose-500/10 text-rose-300 cursor-default"
+                            : isSelected
+                            ? "border-indigo-400 bg-indigo-500/25 text-white font-semibold cursor-pointer shadow-sm"
+                            : st.count === 0
+                            ? "border-white/[0.05] bg-white/[0.02] text-slate-600 cursor-default"
+                            : isDimmed
+                            ? "border-white/[0.06] bg-white/[0.02] text-slate-500 hover:text-slate-200 cursor-pointer"
+                            : "border-white/[0.08] bg-white/[0.03] text-slate-300 hover:border-indigo-500/40 hover:bg-indigo-500/10 cursor-pointer"
+                        }`}
+                      >
+                        <span>{st.name}:</span>
+                        <span className="font-semibold">
+                          {st.error ? t("search.errShort") : st.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
         {searching && response && (
           <div
             aria-hidden="true"
@@ -1148,7 +1226,7 @@ export const SearchView = memo(function SearchView({
       </div>
 
       {/* Main Results Table */}
-      <div className="flex-1 overflow-auto">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden">
         {!response && !searching ? (
           <div className="db-view-enter h-full flex flex-col items-center justify-center p-8 text-center">
             <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#222226] border border-[#D4BE98]/15 mb-4">
@@ -1272,13 +1350,13 @@ export const SearchView = memo(function SearchView({
               ))}
             </div>
 
-            {/* Desktop Full Table (unchanged layout, now paginated for large result sets) */}
-            <table className="hidden md:table w-full text-start border-collapse">
+            {/* Desktop Responsive Fluid Table (zero horizontal scroll at any window size) */}
+            <table className="hidden md:table table-fixed w-full text-start border-collapse">
               <thead className="sticky top-0 z-10 bg-[#101521]/95 md:backdrop-blur border-b border-white/[0.08] text-[11px] uppercase tracking-wider text-slate-400 select-none">
               <tr>
                 <th
                   onClick={() => handleSort("cached")}
-                  className="py-2.5 ps-4 pe-2 w-24 cursor-pointer hover:text-white"
+                  className="py-2.5 ps-4 pe-2 w-[88px] cursor-pointer hover:text-white"
                 >
                   {t("search.col.cache")} <SortIcon col="cached" />
                 </th>
@@ -1290,35 +1368,35 @@ export const SearchView = memo(function SearchView({
                 </th>
                 <th
                   onClick={() => handleSort("size")}
-                  className="py-2.5 px-2 w-24 text-end cursor-pointer hover:text-white"
+                  className="py-2.5 px-2 w-[78px] text-end cursor-pointer hover:text-white"
                 >
                   {t("search.col.size")} <SortIcon col="size" />
                 </th>
                 <th
                   onClick={() => handleSort("seeders")}
-                  className="py-2.5 px-2 w-20 text-end cursor-pointer hover:text-white"
+                  className="py-2.5 px-2 w-[64px] text-end cursor-pointer hover:text-white"
                 >
                   {t("search.col.seeds")} <SortIcon col="seeders" />
                 </th>
                 <th
                   onClick={() => handleSort("leechers")}
-                  className="py-2.5 px-2 w-20 text-end hidden lg:table-cell cursor-pointer hover:text-white"
+                  className="py-2.5 px-2 w-[58px] text-end hidden xl:table-cell cursor-pointer hover:text-white"
                 >
                   {t("search.col.peers")} <SortIcon col="leechers" />
                 </th>
                 <th
                   onClick={() => handleSort("source")}
-                  className="py-2.5 px-2 w-36 hidden xl:table-cell cursor-pointer hover:text-white"
+                  className="py-2.5 px-2 w-[124px] hidden xl:table-cell cursor-pointer hover:text-white"
                 >
                   {t("search.col.source")} <SortIcon col="source" />
                 </th>
                 <th
                   onClick={() => handleSort("date")}
-                  className="py-2.5 px-2 w-24 text-end hidden lg:table-cell cursor-pointer hover:text-white"
+                  className="py-2.5 px-2 w-[68px] text-end hidden 2xl:table-cell cursor-pointer hover:text-white"
                 >
                   {t("search.col.age")} <SortIcon col="date" />
                 </th>
-                <th className="py-2.5 ps-2 pe-4 w-36 text-end">{t("search.col.actions")}</th>
+                <th className="py-2.5 ps-2 pe-4 w-[156px] text-end">{t("search.col.actions")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.04] text-xs">
@@ -1347,7 +1425,7 @@ export const SearchView = memo(function SearchView({
                       )}
                     </td>
 
-                    <td className="py-2.5 px-2 w-full max-w-[440px] lg:max-w-[600px] xl:max-w-[780px] 2xl:max-w-none">
+                    <td className="py-2.5 px-2 min-w-0 overflow-hidden">
                       <div
                         dir="auto"
                         className="font-medium text-slate-100 truncate"
@@ -1425,18 +1503,18 @@ export const SearchView = memo(function SearchView({
                       </span>
                     </td>
 
-                    <td className="py-2.5 px-2 text-end text-slate-400 tabular-nums hidden lg:table-cell whitespace-nowrap">
+                    <td className="py-2.5 px-2 text-end text-slate-400 tabular-nums hidden xl:table-cell whitespace-nowrap">
                       {item.leechers}
                     </td>
 
                     <td
-                      className="py-2.5 px-2 text-slate-400 truncate max-w-[150px] 2xl:max-w-[220px] hidden xl:table-cell"
+                      className="py-2.5 px-2 text-slate-400 truncate hidden xl:table-cell"
                       title={item.source}
                     >
                       {item.source}
                     </td>
 
-                    <td className="py-2.5 px-2 text-end text-slate-500 tabular-nums hidden lg:table-cell whitespace-nowrap">
+                    <td className="py-2.5 px-2 text-end text-slate-500 tabular-nums hidden 2xl:table-cell whitespace-nowrap">
                       {formatRelativeDate(item.published_at)}
                     </td>
 

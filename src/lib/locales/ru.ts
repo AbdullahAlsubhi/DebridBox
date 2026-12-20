@@ -771,4 +771,7 @@ export const RU: Record<TranslationKey, string> = {
   "banner.updateNow": "Обновить сейчас",
   "banner.updatingPct": "Обновление... {pct}%",
   "banner.installingUpdate": "Установка и перезапуск...",
+  "search.sourcesOk": "{count} ок",
+  "search.sourcesFailed": "{count} ошибок",
+  "search.sourcesBtn": "Источники",
 };

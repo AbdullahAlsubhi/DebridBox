@@ -769,6 +769,9 @@ export const EN = {
   "banner.updateNow": "Update now",
   "banner.updatingPct": "Updating... {pct}%",
   "banner.installingUpdate": "Installing & restarting...",
+  "search.sourcesOk": "{count} ok",
+  "search.sourcesFailed": "{count} failed",
+  "search.sourcesBtn": "Sources",
 } as const;
 
 export type TranslationKey = keyof typeof EN;

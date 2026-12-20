@@ -571,6 +571,10 @@ pub fn detect_media_tags(title: &str, category: &str) -> Vec<String> {
     static RES4K_RE: OnceLock<Regex> = OnceLock::new();
     static REMUX_RE: OnceLock<Regex> = OnceLock::new();
     static BIT10_RE: OnceLock<Regex> = OnceLock::new();
+    static BLURAY_RE: OnceLock<Regex> = OnceLock::new();
+    static HEVC_RE: OnceLock<Regex> = OnceLock::new();
+    static SDR_RE: OnceLock<Regex> = OnceLock::new();
+    static BT2020_RE: OnceLock<Regex> = OnceLock::new();
 
     let dv_re = DV_RE.get_or_init(|| {
         Regex::new(r"(?i)(?:^|[\s.\-_(\[+/,])(dolby[\s.\-_]*vision|dovi|dv)(?:$|[\s.\-_)\]+/,])")
@@ -584,7 +588,7 @@ pub fn detect_media_tags(title: &str, category: &str) -> Vec<String> {
         Regex::new(r"(?i)(?:^|[\s.\-_(\[+/,])(hdr[\s.\-_]*10)(?:$|[\s.\-_)\]+/,])").unwrap()
     });
     let hdr_re = HDR_RE.get_or_init(|| {
-        Regex::new(r"(?i)(?:^|[\s.\-_(\[+/,])(hdr)(?:$|[\s.\-_)\]+/,])").unwrap()
+        Regex::new(r"(?i)(?:^|[\s.\-_(\[+/,])(hdr|pq)(?:$|[\s.\-_)\]+/,])").unwrap()
     });
     let hlg_re = HLG_RE.get_or_init(|| {
         Regex::new(r"(?i)(?:^|[\s.\-_(\[+/,])(hlg)(?:$|[\s.\-_)\]+/,])").unwrap()
@@ -607,14 +611,32 @@ pub fn detect_media_tags(title: &str, category: &str) -> Vec<String> {
         Regex::new(r"(?i)(?:^|[\s.\-_(\[+/,])(imax)(?:$|[\s.\-_)\]+/,])").unwrap()
     });
     let res4k_re = RES4K_RE.get_or_init(|| {
-        Regex::new(r"(?i)(?:^|[\s.\-_(\[+/,])(2160p|4k|uhd)(?:$|[\s.\-_)\]+/,])").unwrap()
+        Regex::new(r"(?i)(?:^|[\s.\-_(\[+/,])(2160p|4k|uhd(?:remux)?)(?:$|[\s.\-_)\]+/,])").unwrap()
     });
     let remux_re = REMUX_RE.get_or_init(|| {
-        Regex::new(r"(?i)(?:^|[\s.\-_(\[+/,])(remux)(?:$|[\s.\-_)\]+/,])").unwrap()
+        Regex::new(r"(?i)(?:^|[\s.\-_(\[+/,])((?:uhd|bd)?remux)(?:$|[\s.\-_)\]+/,])").unwrap()
     });
     let bit10_re = BIT10_RE.get_or_init(|| {
         Regex::new(r"(?i)(?:^|[\s.\-_(\[+/,])(10[\s.\-_]*bit|hi10p?)(?:$|[\s.\-_)\]+/,])").unwrap()
     });
+    let bluray_re = BLURAY_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[\s.\-_(\[+/,])(blu[\s.\-_]?ray|bdremux|uhdremux|uhd)(?:$|[\s.\-_)\]+/,])")
+            .unwrap()
+    });
+    let hevc_re = HEVC_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[\s.\-_(\[+/,])(hevc|x265|h[\s.\-_]?265)(?:$|[\s.\-_)\]+/,])")
+            .unwrap()
+    });
+    let sdr_re = SDR_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[\s.\-_(\[+/,])(sdr)(?:$|[\s.\-_)\]+/,])").unwrap()
+    });
+    let bt2020_re = BT2020_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[\s.\-_(\[+/,])(bt[\s.\-_]?2020)(?:$|[\s.\-_)\]+/,])").unwrap()
+    });
+
+    let has_4k = res4k_re.is_match(title);
+    let has_remux = remux_re.is_match(title);
+    let has_sdr = sdr_re.is_match(title);
 
     let mut tags = Vec::new();
     if dv_re.is_match(title) {
@@ -624,10 +646,13 @@ pub fn detect_media_tags(title: &str, category: &str) -> Vec<String> {
         tags.push("HDR10+".to_string());
     } else if hdr10_re.is_match(title) {
         tags.push("HDR10".to_string());
-    } else if hdr_re.is_match(title) {
+    } else if hdr_re.is_match(title) || bt2020_re.is_match(title) {
         tags.push("HDR".to_string());
     } else if hlg_re.is_match(title) {
         tags.push("HLG".to_string());
+    } else if has_4k && has_remux && bluray_re.is_match(title) && hevc_re.is_match(title) && !has_sdr {
+        // Commercial 2160p HEVC UHD Blu-ray Remux discs are 10-bit HDR10 by spec unless tagged SDR
+        tags.push("HDR".to_string());
     }
 
     if atmos_re.is_match(title) {
@@ -641,10 +666,10 @@ pub fn detect_media_tags(title: &str, category: &str) -> Vec<String> {
     if imax_re.is_match(title) {
         tags.push("IMAX".to_string());
     }
-    if res4k_re.is_match(title) {
+    if has_4k {
         tags.push("4K".to_string());
     }
-    if remux_re.is_match(title) {
+    if has_remux {
         tags.push("REMUX".to_string());
     }
     if bit10_re.is_match(title) {
