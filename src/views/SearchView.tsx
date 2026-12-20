@@ -1356,47 +1356,47 @@ export const SearchView = memo(function SearchView({
               <tr>
                 <th
                   onClick={() => handleSort("cached")}
-                  className="py-2.5 ps-4 pe-2 w-[88px] cursor-pointer hover:text-white"
+                  className="py-2.5 ps-4 pe-3 w-[7.25rem] text-start whitespace-nowrap cursor-pointer hover:text-white"
                 >
                   {t("search.col.cache")} <SortIcon col="cached" />
                 </th>
                 <th
                   onClick={() => handleSort("title")}
-                  className="py-2.5 px-2 cursor-pointer hover:text-white"
+                  className="py-2.5 px-2 text-start whitespace-nowrap cursor-pointer hover:text-white"
                 >
                   {t("search.col.name")} <SortIcon col="title" />
                 </th>
                 <th
                   onClick={() => handleSort("size")}
-                  className="py-2.5 px-2 w-[78px] text-end cursor-pointer hover:text-white"
+                  className="py-2.5 px-2 w-[5.75rem] text-end whitespace-nowrap cursor-pointer hover:text-white"
                 >
                   {t("search.col.size")} <SortIcon col="size" />
                 </th>
                 <th
                   onClick={() => handleSort("seeders")}
-                  className="py-2.5 px-2 w-[64px] text-end cursor-pointer hover:text-white"
+                  className="py-2.5 px-2 w-[4.75rem] text-end whitespace-nowrap cursor-pointer hover:text-white"
                 >
                   {t("search.col.seeds")} <SortIcon col="seeders" />
                 </th>
                 <th
                   onClick={() => handleSort("leechers")}
-                  className="py-2.5 px-2 w-[58px] text-end hidden xl:table-cell cursor-pointer hover:text-white"
+                  className="py-2.5 px-2 w-[4.5rem] text-end whitespace-nowrap hidden xl:table-cell cursor-pointer hover:text-white"
                 >
                   {t("search.col.peers")} <SortIcon col="leechers" />
                 </th>
                 <th
                   onClick={() => handleSort("source")}
-                  className="py-2.5 px-2 w-[124px] hidden xl:table-cell cursor-pointer hover:text-white"
+                  className="py-2.5 px-2 w-[9.5rem] text-start whitespace-nowrap hidden xl:table-cell cursor-pointer hover:text-white"
                 >
                   {t("search.col.source")} <SortIcon col="source" />
                 </th>
                 <th
                   onClick={() => handleSort("date")}
-                  className="py-2.5 px-2 w-[68px] text-end hidden 2xl:table-cell cursor-pointer hover:text-white"
+                  className="py-2.5 px-2 w-[6.75rem] text-end whitespace-nowrap hidden 2xl:table-cell cursor-pointer hover:text-white"
                 >
                   {t("search.col.age")} <SortIcon col="date" />
                 </th>
-                <th className="py-2.5 ps-2 pe-4 w-[156px] text-end">{t("search.col.actions")}</th>
+                <th className="py-2.5 ps-3 pe-5 w-[12rem] text-end whitespace-nowrap">{t("search.col.actions")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.04] text-xs">
@@ -1410,7 +1410,7 @@ export const SearchView = memo(function SearchView({
                     key={item.id}
                     className="group hover:bg-indigo-500/[0.06] transition-colors"
                   >
-                    <td className="py-2.5 ps-4 pe-2 whitespace-nowrap">
+                    <td className="py-2.5 ps-4 pe-3 whitespace-nowrap align-middle">
                       {item.cached === true ? (
                         <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                           <Zap className="h-3 w-3 fill-emerald-400 text-emerald-400" />
@@ -1518,8 +1518,8 @@ export const SearchView = memo(function SearchView({
                       {formatRelativeDate(item.published_at)}
                     </td>
 
-                    <td className="py-2.5 ps-2 pe-4 text-end whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1">
+                    <td className="py-2.5 ps-3 pe-5 text-end whitespace-nowrap align-middle">
+                      <div className="inline-flex items-center justify-end gap-1">
                         <button
                           onClick={() => handleInstantDownload(item)}
                           disabled={busyHash !== null}
