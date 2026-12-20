@@ -237,10 +237,24 @@ object AndroidBridge {
                     else -> ""
                 }
             }
+            val shareableFile = try {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                file
+            } catch (_: IllegalArgumentException) {
+                val cacheUpdates = File(context.cacheDir, "updates").apply { mkdirs() }
+                cacheUpdates.listFiles()?.forEach { old ->
+                    if (old.isFile && old.name != file.name) old.delete()
+                }
+                val staged = File(cacheUpdates, file.name)
+                if (!staged.exists() || staged.length() != file.length()) {
+                    file.copyTo(staged, overwrite = true)
+                }
+                staged
+            }
             val uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
-                file
+                shareableFile
             )
             val mime = guessMimeType(path)
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -311,10 +325,24 @@ object AndroidBridge {
                 }
                 return "PERM:Allow 'Install unknown apps' for DebridBox, then tap Install Update again."
             }
+            val shareableFile = try {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                file
+            } catch (_: IllegalArgumentException) {
+                val cacheUpdates = File(context.cacheDir, "updates").apply { mkdirs() }
+                cacheUpdates.listFiles()?.forEach { old ->
+                    if (old.isFile && old.name != file.name) old.delete()
+                }
+                val staged = File(cacheUpdates, file.name)
+                if (!staged.exists() || staged.length() != file.length()) {
+                    file.copyTo(staged, overwrite = true)
+                }
+                staged
+            }
             val uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
-                file
+                shareableFile
             )
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/vnd.android.package-archive")

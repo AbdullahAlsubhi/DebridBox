@@ -1395,7 +1395,7 @@ pub async fn download_and_install_update(
     };
 
     let update_dir = if cfg!(target_os = "android") {
-        engine.app_data_dir().join("updates")
+        engine.app_data_dir().join("files").join("updates")
     } else {
         std::env::temp_dir().join("DebridBox-update")
     };
