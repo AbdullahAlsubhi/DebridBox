@@ -33,6 +33,7 @@ import type {
   AccountView,
   AppLanguage,
   AppSettings,
+  AppTheme,
   CustomIndexer,
   DebridProviderKind,
   HatchZipStatus,
@@ -46,6 +47,12 @@ import type {
 } from "../types";
 import { api } from "../lib/api";
 import { formatBytes, providerAccent } from "../lib/format";
+import {
+  THEME_PRESETS,
+  applyThemeToDocument,
+  getThemePreset,
+  normalizeTheme,
+} from "../lib/themes";
 import {
   normalizeLanguage,
   SUPPORTED_LANGUAGES,
@@ -86,6 +93,17 @@ const TABS: { id: SettingsTab; labelKey: TranslationKey; icon: typeof Search }[]
   { id: "subtitles", labelKey: "settings.tab.subtitles", icon: Subtitles },
   { id: "search", labelKey: "settings.tab.search", icon: Search },
   { id: "system", labelKey: "settings.tab.system", icon: Wrench },
+];
+
+const PROVIDER_OPTIONS: {
+  id: DebridProviderKind;
+  name: string;
+  apiUrl: string;
+}[] = [
+  { id: "tor_box", name: "TorBox", apiUrl: "https://torbox.app/settings" },
+  { id: "real_debrid", name: "Real-Debrid", apiUrl: "https://real-debrid.com/apitoken" },
+  { id: "all_debrid", name: "AllDebrid", apiUrl: "https://alldebrid.com/apikeys" },
+  { id: "premiumize", name: "Premiumize", apiUrl: "https://www.premiumize.me/account" },
 ];
 
 const SUBTITLE_LANGS: { code: string; label: string }[] = [
@@ -551,10 +569,16 @@ export const SettingsView = memo(function SettingsView({
     }
   };
 
-  const applyThemeImmediate = async (theme: "dark" | "oled") => {
-    const next: AppSettings = { ...draft, theme };
+  const applyThemeImmediate = async (theme: AppTheme) => {
+    const normalized = normalizeTheme(theme);
+    const preset = getThemePreset(normalized);
+    const next: AppSettings = { ...draft, theme: normalized };
     setDraft(next);
-    writeStoredTheme(theme);
+    writeStoredTheme(normalized);
+    applyThemeToDocument(normalized, true);
+    if (isAndroid) {
+      api.setAndroidThemeOled(Boolean(preset.isPureBlack)).catch(() => {});
+    }
     try {
       const saved = await api.updateSettings(next);
       onSettingsSaved(saved);
@@ -645,6 +669,9 @@ export const SettingsView = memo(function SettingsView({
     ? t("settings.sortingOn")
     : undefined;
   const activeDraftLang = normalizeLanguage(draft.language);
+  const activeDraftTheme = normalizeTheme(draft.theme);
+  const activeProviderOption =
+    PROVIDER_OPTIONS.find((p) => p.id === provider) ?? PROVIDER_OPTIONS[0];
 
   return (
     <div className="relative flex flex-col h-full overflow-hidden">
@@ -659,7 +686,7 @@ export const SettingsView = memo(function SettingsView({
               dir="ltr"
               className="rounded border border-[#D4BE98]/14 bg-[#D4BE98]/[0.04] px-2 py-0.5 text-[10px] font-mono text-[#99896E]"
             >
-              v0.8.0
+              v0.9.0
             </span>
           </div>
 
@@ -738,63 +765,93 @@ export const SettingsView = memo(function SettingsView({
               </section>
 
               <section className="rounded-xl border border-[#D4BE98]/12 bg-[#222226] p-4 space-y-3">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#99896E]">
-                  {t("settings.theme")}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#99896E]">
+                    {t("settings.theme")}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {activeDraftTheme !== "dark" && (
+                      <button
+                        type="button"
+                        onClick={() => applyThemeImmediate("dark")}
+                        title={t("settings.themeReset")}
+                        aria-label={t("settings.themeReset")}
+                        className="db-press inline-flex items-center gap-1 rounded-lg border border-[#D4BE98]/14 bg-[#18181B] px-2 py-1 text-[11px] font-medium text-[#99896E] hover:text-[#EAE0CC] cursor-pointer"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span className="hidden sm:inline">{t("settings.themeReset")}</span>
+                      </button>
+                    )}
+                    <label className="sr-only" htmlFor="theme-preset-select">
+                      {t("settings.themePreset")}
+                    </label>
+                    <select
+                      id="theme-preset-select"
+                      value={activeDraftTheme}
+                      onChange={(e) => applyThemeImmediate(normalizeTheme(e.target.value))}
+                      className="rounded-lg border border-[#D4BE98]/16 bg-[#161619] px-2.5 py-1 text-xs font-medium text-[#EAE0CC] focus:border-[#E78A4E] focus:outline-none cursor-pointer"
+                    >
+                      {THEME_PRESETS.map((preset) => (
+                        <option key={preset.id} value={preset.id}>
+                          {preset.id === "dark"
+                            ? `${t("settings.themeDark")} (${t("settings.themeDefaultBadge")})`
+                            : preset.id === "oled"
+                            ? t("settings.themeOled")
+                            : preset.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => applyThemeImmediate("dark")}
-                    className={`db-press flex items-center gap-3 rounded-xl border p-3 text-start cursor-pointer ${
-                      draft.theme !== "oled"
-                        ? "border-[#E78A4E]/55 bg-[#E78A4E]/12"
-                        : "border-[#D4BE98]/12 bg-[#18181B] hover:bg-[#D4BE98]/[0.04]"
-                    }`}
-                  >
-                    <div
-                      className="flex h-8 w-8 items-center justify-center gap-0.5 rounded-lg border border-[#D4BE98]/20 shrink-0"
-                      style={{ backgroundColor: "#1B1B1E" }}
-                    >
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ backgroundColor: "#D4BE98" }}
-                      />
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ backgroundColor: "#E78A4E" }}
-                      />
-                    </div>
-                    <span className="text-xs font-semibold text-[#EAE0CC]">
-                      {t("settings.themeDark")}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => applyThemeImmediate("oled")}
-                    className={`db-press flex items-center gap-3 rounded-xl border p-3 text-start cursor-pointer ${
-                      draft.theme === "oled"
-                        ? "border-[#E78A4E]/55 bg-[#E78A4E]/12"
-                        : "border-[#D4BE98]/12 bg-[#18181B] hover:bg-[#D4BE98]/[0.04]"
-                    }`}
-                  >
-                    <div
-                      className="flex h-8 w-8 items-center justify-center gap-0.5 rounded-lg border border-[#D4BE98]/25 shrink-0"
-                      style={{ backgroundColor: "#000000" }}
-                    >
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ backgroundColor: "#D4BE98" }}
-                      />
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ backgroundColor: "#E78A4E" }}
-                      />
-                    </div>
-                    <span className="text-xs font-semibold text-[#EAE0CC]">
-                      {t("settings.themeOled")}
-                    </span>
-                  </button>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                  {THEME_PRESETS.map((preset) => {
+                    const active = activeDraftTheme === preset.id;
+                    const displayName =
+                      preset.id === "dark"
+                        ? t("settings.themeDark")
+                        : preset.id === "oled"
+                        ? t("settings.themeOled")
+                        : preset.name;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => applyThemeImmediate(preset.id)}
+                        className={`db-press flex items-center gap-2.5 rounded-xl border p-2.5 text-start cursor-pointer transition-colors ${
+                          active
+                            ? "border-[#E78A4E]/55 bg-[#E78A4E]/12"
+                            : "border-[#D4BE98]/12 bg-[#18181B] hover:bg-[#D4BE98]/[0.04]"
+                        }`}
+                      >
+                        <div
+                          className="flex h-7 w-7 items-center justify-center gap-0.5 rounded-lg border shrink-0"
+                          style={{
+                            backgroundColor: preset.bg,
+                            borderColor: active ? preset.accent : "rgba(255,255,255,0.16)",
+                          }}
+                        >
+                          <span
+                            className="h-2 w-2 rounded-full"
+                            style={{ backgroundColor: preset.fg }}
+                          />
+                          <span
+                            className="h-2 w-2 rounded-full"
+                            style={{ backgroundColor: preset.accent }}
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-semibold text-[#EAE0CC] truncate">
+                            {displayName}
+                          </div>
+                          {preset.isDefault && (
+                            <div className="text-[10px] font-medium text-[#99896E] truncate">
+                              {t("settings.themeDefaultBadge")}
+                            </div>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </section>
 
@@ -1018,14 +1075,7 @@ export const SettingsView = memo(function SettingsView({
               >
                 <form onSubmit={handleAddAccount} className="space-y-3">
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {(
-                      [
-                        { id: "tor_box", name: "TorBox" },
-                        { id: "real_debrid", name: "Real-Debrid" },
-                        { id: "all_debrid", name: "AllDebrid" },
-                        { id: "premiumize", name: "Premiumize" },
-                      ] as const
-                    ).map((p) => (
+                    {PROVIDER_OPTIONS.map((p) => (
                       <button
                         key={p.id}
                         type="button"
@@ -1058,12 +1108,24 @@ export const SettingsView = memo(function SettingsView({
                       />
                     </div>
                     <div className="sm:col-span-2">
-                      <label
-                        htmlFor="add-account-key"
-                        className="block text-[11px] font-medium text-[#D4BE98] mb-1"
-                      >
-                        {t("settings.apiKey")}
-                      </label>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label
+                          htmlFor="add-account-key"
+                          className="block text-[11px] font-medium text-[#D4BE98]"
+                        >
+                          {t("settings.apiKey")}
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => api.openExternalUrl(activeProviderOption.apiUrl)}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-[#E78A4E] hover:underline cursor-pointer"
+                        >
+                          <span>
+                            {t("settings.getApiKey", { provider: activeProviderOption.name })}
+                          </span>
+                          <ExternalLink className="h-3 w-3 shrink-0" />
+                        </button>
+                      </div>
                       <div className="flex gap-1.5">
                         <input
                           id="add-account-key"
@@ -1484,12 +1546,22 @@ export const SettingsView = memo(function SettingsView({
               >
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label
-                      htmlFor="subdl-key"
-                      className="block text-[11px] font-medium text-[#D4BE98] mb-1"
-                    >
-                      SubDL
-                    </label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label
+                        htmlFor="subdl-key"
+                        className="block text-[11px] font-medium text-[#D4BE98]"
+                      >
+                        SubDL
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => api.openExternalUrl("https://subdl.com/panel/api")}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[#E78A4E] hover:underline cursor-pointer"
+                      >
+                        <span>{t("settings.getApiKey", { provider: "SubDL" })}</span>
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                      </button>
+                    </div>
                     <input
                       id="subdl-key"
                       type="password"

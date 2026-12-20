@@ -376,6 +376,20 @@ export type SpeedUnit = "mbps" | "mbs";
 
 export type AppLanguage = "en" | "ar" | "es" | "ru" | "fr" | "de" | "pt" | "tr";
 
+export type AppTheme =
+  | "dark"
+  | "oled"
+  | "catppuccin"
+  | "dracula"
+  | "everforest"
+  | "gruvbox"
+  | "monokai"
+  | "nord"
+  | "onedark"
+  | "tokyonight"
+  | "solarized"
+  | "vesper";
+
 export interface AppSettings {
   download_dir: string;
   connections_per_download: number;
@@ -386,7 +400,7 @@ export interface AppSettings {
   enabled_search_engines: string[];
   torbox_seed_preference: number;
   media_player_path: string;
-  theme: "dark" | "oled";
+  theme: AppTheme;
   language?: AppLanguage;
   speed_unit: SpeedUnit;
   auto_fetch_subtitles: boolean;

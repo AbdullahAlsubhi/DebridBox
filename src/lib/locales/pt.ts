@@ -763,4 +763,12 @@ export const PT: Record<TranslationKey, string> = {
   "plugins.fewSourcesTitle": "Quer mais resultados de busca?",
   "plugins.fewSourcesDesc": "O DebridBox vem limpo com o LinuxTracker. Clique em Plugins de busca... para instalar plugins do qBittorrent, verificar atualizações ou conectar Jackett / Prowlarr.",
   "plugins.activeCount": "{count} ativos",
+  "settings.getApiKey": "Obter chave API do {provider}",
+  "settings.themePreset": "Predefinição",
+  "settings.themeDefaultBadge": "Padrão",
+  "settings.themeReset": "Restaurar padrão",
+  "banner.updateAvailable": "DebridBox v{version} está disponível",
+  "banner.updateNow": "Atualizar agora",
+  "banner.updatingPct": "Atualizando... {pct}%",
+  "banner.installingUpdate": "Instalando e reiniciando...",
 };

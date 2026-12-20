@@ -6,7 +6,7 @@
 
 <p>
   <a href="https://github.com/AbdullahAlsubhi/DebridBox/releases/latest">
-    <img src="https://img.shields.io/badge/RELEASES-v0.8.0-151518?style=for-the-badge&logo=github&logoColor=E78A4E&labelColor=151518" alt="Releases" />
+    <img src="https://img.shields.io/github/v/release/AbdullahAlsubhi/DebridBox?style=for-the-badge&label=RELEASES&color=151518&labelColor=151518&logo=github&logoColor=E78A4E" alt="Releases" />
   </a>
   <a href="https://x.com/DebridBox">
     <img src="https://img.shields.io/badge/TWITTER_%2F_X-%40DebridBox-151518?style=for-the-badge&logo=x&logoColor=EAE0CC&labelColor=151518" alt="Follow @DebridBox on X" />
@@ -125,6 +125,9 @@ curl -fsSL https://raw.githubusercontent.com/AbdullahAlsubhi/DebridBox/main/inst
   - Byte-exact Pause & Resume persisted across restarts, automatic Debrid signed-link refresh on expiry, queue concurrency limits, global speed cap, SHA-256/MD5 verification, optional HatchZip archive extraction, and post-download Sleep/Shutdown actions.
 - **Subtitles & Audio AutoSync**
   - Automatic multi-language subtitle search, backup/restore, manual timing shift, and optional audio-VAD timing sync when system **FFmpeg** is installed.
+- **12 Built-In Dark Themes & Seamless In-App Updates**
+  - Ships with **Matte Graphite** as the default theme plus **11 additional dark presets** (True OLED Black, Catppuccin, Dracula, Everforest, Gruvbox Material, Monokai, Nord, One Dark Pro, Tokyo Night, Solarized Dark, and Vesper).
+  - Automatic update checks with **1-click in-place upgrades** (Windows silent `/S /UPDATE`, Linux AppImage atomic swap, and persistent-signed Android APK updates — no manual uninstall needed) plus direct API key setup links for every Debrid provider.
 - **8 Built-In Languages**
   - English, **العربية** (full RTL layout), Español, Русский, Français, Deutsch, Português, and Türkçe.
 - **Cross-Platform & Responsive**

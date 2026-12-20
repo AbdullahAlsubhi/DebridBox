@@ -344,7 +344,9 @@ impl AppEngine {
                         .get("browser_download_url")
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string());
-                    break;
+                    if name.ends_with(".appimage") {
+                        break;
+                    }
                 }
             }
         }

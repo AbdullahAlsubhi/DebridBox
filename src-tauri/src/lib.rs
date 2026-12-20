@@ -201,22 +201,34 @@ fn create_main_window(app: &tauri::App, log_path: &Path) -> tauri::Result<tauri:
             .resizable(true)
             .decorations(true)
             .background_color(tauri::window::Color(27, 27, 30, 255))
-            .visible(true)
+            .visible(false)
             .focused(true)
             .data_directory(data_dir.clone())
-            .on_page_load(move |_window, payload| {
+            .on_page_load(move |window, payload| {
                 log_line(
                     &log_load,
                     &format!("Page load {:?}: {}", payload.event(), payload.url()),
                 );
+                if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                    let _ = window.show();
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                }
             });
 
         match builder.build() {
             Ok(win) => {
-                log_line(log_path, "Main window built successfully!");
-                let _ = win.show();
-                let _ = win.unminimize();
-                let _ = win.set_focus();
+                log_line(log_path, "Main window built successfully (revealing once splash paints)!");
+                // Safety net: ensure window is always shown within 650ms even on slow machines
+                let fallback_win = win.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+                    if !fallback_win.is_visible().unwrap_or(true) {
+                        let _ = fallback_win.show();
+                        let _ = fallback_win.unminimize();
+                        let _ = fallback_win.set_focus();
+                    }
+                });
 
                 let log_evt = log_path.to_path_buf();
                 let win_handle = win.clone();
@@ -845,6 +857,7 @@ pub fn run() {
             commands::set_android_theme_oled,
             commands::trigger_power_action,
             commands::quit_app,
+            commands::show_main_window,
             commands::is_keychain_active,
             commands::list_remote_zip,
             commands::list_cloud_remote_zip,

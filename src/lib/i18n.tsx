@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
-import type { AppLanguage } from "../types";
+import type { AppLanguage, AppTheme } from "../types";
 import { EN, type TranslationKey } from "./locales/en";
 import { AR } from "./locales/ar";
 import { ES } from "./locales/es";
@@ -76,7 +76,7 @@ export function writeStoredLanguage(lang: AppLanguage) {
   }
 }
 
-export function writeStoredTheme(theme: "dark" | "oled") {
+export function writeStoredTheme(theme: AppTheme | string) {
   try {
     localStorage.setItem(THEME_STORAGE_KEY, theme);
   } catch {

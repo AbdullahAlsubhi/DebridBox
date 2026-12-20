@@ -763,4 +763,12 @@ export const RU: Record<TranslationKey, string> = {
   "plugins.fewSourcesTitle": "Нужно больше результатов поиска?",
   "plugins.fewSourcesDesc": "По умолчанию включён только LinuxTracker. Нажмите «Плагины поиска...», чтобы установить плагины qBittorrent, проверить обновления или подключить Jackett / Prowlarr.",
   "plugins.activeCount": "Активно: {count}",
+  "settings.getApiKey": "Получить API-ключ {provider}",
+  "settings.themePreset": "Пресет",
+  "settings.themeDefaultBadge": "По умолчанию",
+  "settings.themeReset": "Сбросить по умолчанию",
+  "banner.updateAvailable": "Доступна версия DebridBox v{version}",
+  "banner.updateNow": "Обновить сейчас",
+  "banner.updatingPct": "Обновление... {pct}%",
+  "banner.installingUpdate": "Установка и перезапуск...",
 };

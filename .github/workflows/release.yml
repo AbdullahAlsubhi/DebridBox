@@ -121,27 +121,38 @@ jobs:
           sdkmanager "ndk;27.3.13750724" "platforms;android-36" "platforms;android-35" "build-tools;36.0.0" "build-tools;35.0.0"
           npm ci
 
-      - name: Prepare Gradle wrapper and debug signing keystore
+      - name: Prepare Gradle wrapper and Android signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
           chmod +x src-tauri/gen/android/gradlew
-          mkdir -p "$HOME/.android"
-          if [ ! -f "$HOME/.android/debug.keystore" ]; then
-            keytool -genkey -v \
-              -keystore "$HOME/.android/debug.keystore" \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=DebridBox,O=DebridBox,C=US"
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/debridbox-release.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/debridbox-release.jks" >> "$GITHUB_ENV"
+            echo "Using persistent release signing keystore for seamless in-place Android upgrades."
+          else
+            mkdir -p "$HOME/.android"
+            if [ ! -f "$HOME/.android/debug.keystore" ]; then
+              keytool -genkey -v \
+                -keystore "$HOME/.android/debug.keystore" \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=DebridBox,O=DebridBox,C=US"
+            fi
           fi
 
       - name: Build Android APK (aarch64)
         env:
           ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
           NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.3.13750724
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           if [ ! -d src-tauri/gen/android ]; then
@@ -205,11 +216,22 @@ jobs:
           - **Verification:** `SHA256SUMS.txt`
 
           ### Highlights
-          - Multi-Debrid support: TorBox, Real-Debrid, AllDebrid, and Premiumize
-          - Clean Torznab (Jackett/Prowlarr) + LinuxTracker search with live Debrid cache checks
-          - Rust multi-connection segmented download engine with byte-exact resume and automatic link refresh
-          - 8 languages: English, العربية (full RTL), Español, Русский, Français, Deutsch, Português, and Türkçe
-          - Subtitle lookup & optional FFmpeg audio-VAD timing sync
+          - **Instant Animated Boot Splash:** Inline startup logo appears immediately with zero blank screen on launch
+          - **12 Built-In Dark Themes:** Matte Graphite (default) plus True OLED Black, Catppuccin, Dracula, Everforest, Gruvbox Material, Monokai, Nord, One Dark Pro, Tokyo Night, Solarized Dark, and Vesper
+          - **Direct API Key Links:** One-click links to TorBox, Real-Debrid, AllDebrid, Premiumize, and SubDL API key pages right inside Settings
+          - **Seamless In-App Updates (No Uninstall Required):** Automatic update banner with 1-click silent in-place Windows upgrade (`/S /UPDATE`), atomic Linux AppImage swap, and persistent-signed Android APK updates
+          - **Search Plugins + Torznab:** qBittorrent-compatible `.py` search plugins (`Check for updates`, 1-click qBittorrent import, URL/file install), Jackett/Prowlarr Torznab, and LinuxTracker
+          - **32-Connection Rust Downloader & Subtitles:** Byte-exact pause/resume, automatic link refresh, 8 languages (including full Arabic RTL), and optional FFmpeg audio-VAD subtitle AutoSync
+
+          ### Quick Install
+          **Windows (PowerShell):**
+          ```powershell
+          irm https://raw.githubusercontent.com/AbdullahAlsubhi/DebridBox/main/install.ps1 | iex
+          ```
+          **Linux (AppImage):**
+          ```bash
+          curl -fsSL https://raw.githubusercontent.com/AbdullahAlsubhi/DebridBox/main/install.sh | sh
+          ```
           EOF
           )
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then

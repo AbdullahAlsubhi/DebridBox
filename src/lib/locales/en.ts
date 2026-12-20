@@ -761,6 +761,14 @@ export const EN = {
   "plugins.fewSourcesTitle": "Want more search results?",
   "plugins.fewSourcesDesc": "DebridBox ships clean with LinuxTracker. Click Search plugins... to install qBittorrent plugins, check for updates, or connect Jackett / Prowlarr.",
   "plugins.activeCount": "{count} active",
+  "settings.getApiKey": "Get {provider} API key",
+  "settings.themePreset": "Preset",
+  "settings.themeDefaultBadge": "Default",
+  "settings.themeReset": "Reset to default",
+  "banner.updateAvailable": "DebridBox v{version} is available",
+  "banner.updateNow": "Update now",
+  "banner.updatingPct": "Updating... {pct}%",
+  "banner.installingUpdate": "Installing & restarting...",
 } as const;
 
 export type TranslationKey = keyof typeof EN;

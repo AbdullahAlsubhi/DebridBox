@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ShieldAlert } from "lucide-react";
+import { Download, Loader2, ShieldAlert, X } from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
 import { ToastContainer } from "./components/ToastContainer";
 import { FilePickerModal } from "./components/FilePickerModal";
@@ -24,6 +24,11 @@ import { SettingsView } from "./views/SettingsView";
 import { api } from "./lib/api";
 import { detectClipboardLink, setSpeedUnit } from "./lib/format";
 import { playCompletionChime } from "./lib/sound";
+import {
+  applyThemeToDocument,
+  getThemePreset,
+  normalizeTheme,
+} from "./lib/themes";
 import {
   COUNT_MATCHES,
   I18nProvider,
@@ -51,6 +56,7 @@ import type {
   SearchEngineDescriptor,
   ToastItem,
   UpdateCheckResult,
+  UpdateProgressEvent,
   UserAccountInfo,
   WatchCheckMatch,
 } from "./types";
@@ -61,6 +67,7 @@ declare global {
     __debridboxCloseDetailsDrawer?: () => boolean;
     __debridboxToggleDetailsDrawer?: () => void;
     __debridboxToggleSelectedDownload?: () => void;
+    __debridboxSplashShownAt?: number;
   }
 }
 
@@ -157,6 +164,10 @@ export default function App() {
     resolve: (choice: SaveChoice | null) => void;
   } | null>(null);
   const [startupUpdate, setStartupUpdate] = useState<UpdateCheckResult | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [bannerUpdating, setBannerUpdating] = useState(false);
+  const [bannerUpdateProgress, setBannerUpdateProgress] =
+    useState<UpdateProgressEvent | null>(null);
   const [externalSearch, setExternalSearch] = useState<{
     query: string;
     category: SearchCategory;
@@ -416,8 +427,10 @@ export default function App() {
 
   // Initial boot + download/completion event subscriptions
   useEffect(() => {
+    const splashShownAt = window.__debridboxSplashShownAt ?? performance.now();
     let splashDismissed = false;
-    const dismissSplash = () => {
+    let minDelayTimer: number | null = null;
+    const dismissSplashNow = () => {
       if (splashDismissed) return;
       splashDismissed = true;
       const el = document.getElementById("boot-splash");
@@ -427,7 +440,17 @@ export default function App() {
         window.setTimeout(() => el.remove(), 260);
       });
     };
-    const splashTimer = window.setTimeout(dismissSplash, 380);
+    const scheduleDismissSplash = () => {
+      if (splashDismissed) return;
+      const elapsed = performance.now() - splashShownAt;
+      const remaining = Math.max(0, 550 - elapsed);
+      if (remaining <= 16) {
+        dismissSplashNow();
+      } else if (minDelayTimer === null) {
+        minDelayTimer = window.setTimeout(dismissSplashNow, remaining);
+      }
+    };
+    const splashMaxTimer = window.setTimeout(dismissSplashNow, 3500);
 
     Promise.all([
       refreshPlatformInfo(),
@@ -435,18 +458,18 @@ export default function App() {
         .getSettings()
         .then((s) => {
           const lang = normalizeLanguage(s.language);
-          const theme = s.theme === "oled" ? "oled" : "dark";
+          const theme = normalizeTheme(s.theme);
           setActiveLanguage(lang);
           writeStoredLanguage(lang);
           writeStoredTheme(theme);
           document.documentElement.lang = lang;
           document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
-          document.documentElement.setAttribute("data-theme", theme);
+          applyThemeToDocument(theme, false);
           document.title = translate(lang, "app.title");
-          setSettings({ ...s, language: lang });
-          if (s.update_feed_url && s.update_feed_url.trim().length > 0) {
+          setSettings({ ...s, language: lang, theme });
+          window.setTimeout(() => {
             api
-              .checkForUpdates(s.update_feed_url)
+              .checkForUpdates(s.update_feed_url?.trim() || null)
               .then((res) => {
                 if (res.update_available) {
                   setStartupUpdate(res);
@@ -461,10 +484,10 @@ export default function App() {
                 }
               })
               .catch(() => {});
-          }
+          }, 1500);
         })
         .catch(() => {})
-        .finally(dismissSplash),
+        .finally(scheduleDismissSplash),
       refreshEngines(),
       api.getDownloadsSnapshot().then(setDownloads).catch(() => {}),
       refreshAccounts().then((list) => {
@@ -526,7 +549,8 @@ export default function App() {
       .catch(() => {});
 
     return () => {
-      window.clearTimeout(splashTimer);
+      window.clearTimeout(splashMaxTimer);
+      if (minDelayTimer !== null) window.clearTimeout(minDelayTimer);
       window.removeEventListener("debridbox:resume", onAppResume);
       if (unlistenUpdate) unlistenUpdate();
       if (unlistenCompleted) unlistenCompleted();
@@ -829,27 +853,17 @@ export default function App() {
 
   const themeInitializedRef = useRef(false);
   useEffect(() => {
-    const root = document.documentElement;
-    const t = settings.theme === "oled" ? "oled" : "dark";
-    writeStoredTheme(t);
-    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-    if (meta) {
-      meta.content = t === "oled" ? "#000000" : "#1B1B1E";
-    }
-    if (themeInitializedRef.current && root.getAttribute("data-theme") !== t) {
-      root.classList.add("db-theme-switching");
-      const timer = window.setTimeout(() => {
-        root.classList.remove("db-theme-switching");
-      }, 220);
-      root.setAttribute("data-theme", t);
-      return () => {
-        window.clearTimeout(timer);
-        root.classList.remove("db-theme-switching");
-      };
-    }
+    const t = normalizeTheme(settings.theme);
+    const preset = getThemePreset(t);
+    const currentAttr = document.documentElement.getAttribute("data-theme") ?? "dark";
+    const shouldAnimate = themeInitializedRef.current && currentAttr !== t;
     themeInitializedRef.current = true;
-    root.setAttribute("data-theme", t);
-  }, [settings.theme]);
+    writeStoredTheme(t);
+    applyThemeToDocument(t, shouldAnimate);
+    if (isAndroid) {
+      api.setAndroidThemeOled(Boolean(preset.isPureBlack)).catch(() => {});
+    }
+  }, [settings.theme, isAndroid]);
 
   useEffect(() => {
     setSpeedUnit(settings.speed_unit);
@@ -1051,11 +1065,55 @@ export default function App() {
     else setCloudItems([]);
   }, [refreshAccounts, refreshCloud]);
 
+  useEffect(() => {
+    if (!bannerUpdating) return;
+    let unlisten: (() => void) | null = null;
+    api
+      .onUpdateProgress((evt) => setBannerUpdateProgress(evt))
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [bannerUpdating]);
+
+  const handleBannerInstallUpdate = useCallback(async () => {
+    if (!startupUpdate?.download_url || bannerUpdating) return;
+    setBannerUpdating(true);
+    setBannerUpdateProgress({ downloaded: 0, total: 0, stage: "downloading" });
+    try {
+      const msg = await api.downloadAndInstallUpdate(
+        startupUpdate.download_url,
+        startupUpdate.latest_version || "latest"
+      );
+      notify("success", translate(getActiveLanguage(), "toast.updateReady"), msg);
+    } catch (e) {
+      notify("error", translate(getActiveLanguage(), "toast.updateFailed"), String(e));
+      setBannerUpdateProgress(null);
+    } finally {
+      setBannerUpdating(false);
+    }
+  }, [startupUpdate, bannerUpdating, notify]);
+
   const showAndroidStorageBanner =
     isAndroid &&
     platformInfo !== null &&
     !platformInfo.storage_permission_granted &&
     !storageBannerDismissed;
+
+  const showUpdateBanner =
+    Boolean(startupUpdate?.update_available && startupUpdate.download_url) &&
+    !updateBannerDismissed;
+
+  const bannerUpdatePct =
+    bannerUpdateProgress && bannerUpdateProgress.total > 0
+      ? Math.min(
+          100,
+          Math.round((bannerUpdateProgress.downloaded / bannerUpdateProgress.total) * 100)
+        )
+      : 0;
 
   return (
     <I18nProvider lang={appLang}>
@@ -1100,6 +1158,69 @@ export default function App() {
                 {translate(appLang, "common.later")}
               </button>
             </div>
+          </div>
+        )}
+
+        {showUpdateBanner && startupUpdate && (
+          <div className="db-banner-enter shrink-0 border-b border-[#E78A4E]/30 bg-[#E78A4E]/12 px-3.5 py-2 text-xs">
+            <div className="flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 min-w-0 text-[#EAE0CC]">
+                <Download className="h-4 w-4 text-[#E78A4E] shrink-0" />
+                <span className="truncate font-medium">
+                  {bannerUpdating
+                    ? bannerUpdateProgress?.stage === "installing"
+                      ? translate(appLang, "banner.installingUpdate")
+                      : translate(appLang, "banner.updatingPct", { pct: bannerUpdatePct })
+                    : translate(appLang, "banner.updateAvailable", {
+                        version: startupUpdate.latest_version ?? "",
+                      })}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={bannerUpdating}
+                  onClick={handleBannerInstallUpdate}
+                  className="db-press inline-flex items-center gap-1.5 min-h-[30px] rounded-lg bg-[#E78A4E] hover:bg-[#F09B63] px-3 py-1 text-[11px] font-semibold text-[#1B1B1E] disabled:opacity-60 cursor-pointer"
+                >
+                  {bannerUpdating ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {bannerUpdating
+                      ? bannerUpdateProgress?.stage === "installing"
+                        ? translate(appLang, "settings.installing")
+                        : `${bannerUpdatePct}%`
+                      : translate(appLang, "banner.updateNow")}
+                  </span>
+                </button>
+                {!bannerUpdating && (
+                  <button
+                    type="button"
+                    aria-label={translate(appLang, "common.close")}
+                    onClick={() => setUpdateBannerDismissed(true)}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[#D4BE98]/75 hover:bg-[#D4BE98]/10 hover:text-[#EAE0CC] cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+            {bannerUpdating && (
+              <div className="mt-1.5 h-1 w-full rounded-full bg-[#D4BE98]/15 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-[#E78A4E] transition-all duration-150"
+                  style={{
+                    width:
+                      bannerUpdateProgress && bannerUpdateProgress.total > 0
+                        ? `${bannerUpdatePct}%`
+                        : "30%",
+                  }}
+                />
+              </div>
+            )}
           </div>
         )}
 

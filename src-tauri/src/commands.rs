@@ -1349,6 +1349,15 @@ struct UpdateProgressPayload {
 }
 
 #[tauri::command]
+pub fn show_main_window(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
+#[tauri::command]
 pub async fn download_and_install_update(
     app: AppHandle,
     engine: State<'_, AppEngine>,
@@ -1463,25 +1472,87 @@ pub async fn download_and_install_update(
 
     #[cfg(target_os = "windows")]
     {
-        if ext == "msi" {
-            std::process::Command::new("msiexec.exe")
-                .args(["/i", &dest_str])
-                .spawn()
-                .map_err(err_str)?;
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+        let current_pid = std::process::id();
+        let current_exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| {
+                std::env::var("LOCALAPPDATA")
+                    .map(|d| format!("{d}\\DebridBox\\debridbox.exe"))
+                    .unwrap_or_default()
+            });
+
+        // Escape single quotes for PowerShell single-quoted literals
+        let ps_dest = dest_str.replace('\'', "''");
+        let ps_exe = current_exe.replace('\'', "''");
+        let helper_path = update_dir.join("apply_update.ps1");
+
+        let install_step = if ext == "msi" {
+            format!(
+                "Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i','{ps_dest}','/passive' -PassThru -Wait | Out-Null"
+            )
         } else {
-            std::process::Command::new(&dest)
-                .spawn()
-                .map_err(err_str)?;
-        }
+            format!(
+                "Start-Process -FilePath '{ps_dest}' -ArgumentList '/S','/UPDATE' -PassThru -Wait | Out-Null"
+            )
+        };
+
+        let helper_script = format!(
+            r#"$ErrorActionPreference = 'SilentlyContinue'
+$targetPid = {current_pid}
+for ($i = 0; $i -lt 40; $i++) {{
+    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) {{ break }}
+    Start-Sleep -Milliseconds 150
+}}
+if (Get-Process -Id $targetPid -ErrorAction SilentlyContinue) {{
+    Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 400
+}}
+{install_step}
+try {{
+    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class DbxUpdIcon {{ [DllImport("shell32.dll")] public static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2); }}'
+    [DbxUpdIcon]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+}} catch {{}}
+$relaunch = '{ps_exe}'
+if (-not (Test-Path -LiteralPath $relaunch)) {{
+    $relaunch = Join-Path $env:LOCALAPPDATA 'DebridBox\debridbox.exe'
+}}
+if (Test-Path -LiteralPath $relaunch) {{
+    Start-Process -FilePath $relaunch
+}}
+Remove-Item -LiteralPath '{ps_dest}' -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+"#
+        );
+
+        std::fs::write(&helper_path, helper_script.as_bytes()).map_err(err_str)?;
+
+        std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                &helper_path.to_string_lossy(),
+            ])
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .spawn()
+            .map_err(err_str)?;
+
         if let Some(guard) = app.try_state::<crate::ExitGuard>() {
             guard.0.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         let exit_app = app.clone();
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             exit_app.exit(0);
         });
-        return Ok("Installer launched — DebridBox is closing to complete the update.".into());
+        return Ok("Updating DebridBox in place — it will reopen automatically in a few seconds.".into());
     }
 
     #[cfg(target_os = "android")]
@@ -1497,6 +1568,29 @@ pub async fn download_and_install_update(
         if ext == "AppImage" {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755));
+            if let Ok(appimage_path) = std::env::var("APPIMAGE") {
+                let target = std::path::PathBuf::from(&appimage_path);
+                if let Some(parent) = target.parent() {
+                    let staged = parent.join(".debridbox_update.AppImage.tmp");
+                    if std::fs::copy(&dest, &staged).is_ok() {
+                        let _ = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755));
+                        if std::fs::rename(&staged, &target).is_ok() {
+                            let _ = std::fs::remove_file(&dest);
+                            let _ = std::process::Command::new(&target).spawn();
+                            if let Some(guard) = app.try_state::<crate::ExitGuard>() {
+                                guard.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                            }
+                            let exit_app = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                                exit_app.exit(0);
+                            });
+                            return Ok("DebridBox AppImage updated in place — restarting now.".into());
+                        }
+                        let _ = std::fs::remove_file(&staged);
+                    }
+                }
+            }
         }
         let _ = reveal_in_folder(dest_str.clone());
         Ok(format!("Update downloaded to {dest_str}"))

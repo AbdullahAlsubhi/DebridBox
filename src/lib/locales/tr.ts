@@ -763,4 +763,12 @@ export const TR: Record<TranslationKey, string> = {
   "plugins.fewSourcesTitle": "Daha fazla arama sonucu mu istiyorsunuz?",
   "plugins.fewSourcesDesc": "DebridBox varsayılan olarak yalnızca LinuxTracker ile gelir. qBittorrent eklentileri yüklemek, güncellemeleri denetlemek veya Jackett / Prowlarr bağlamak için Arama eklentileri... düğmesine tıklayın.",
   "plugins.activeCount": "{count} etkin",
+  "settings.getApiKey": "{provider} API anahtarını al",
+  "settings.themePreset": "Tema",
+  "settings.themeDefaultBadge": "Varsayılan",
+  "settings.themeReset": "Varsayılana sıfırla",
+  "banner.updateAvailable": "DebridBox v{version} hazır",
+  "banner.updateNow": "Şimdi güncelle",
+  "banner.updatingPct": "Güncelleniyor... %{pct}",
+  "banner.installingUpdate": "Yükleniyor ve yeniden başlatılıyor...",
 };

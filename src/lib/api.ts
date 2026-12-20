@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AccountView,
   AccountWithInfo,
@@ -383,6 +384,16 @@ export const api = {
   triggerPowerAction: (action: "sleep" | "shutdown" | "cancel_shutdown") =>
     invoke<string>("trigger_power_action", { action }),
   quitApp: () => invoke<void>("quit_app"),
+  showMainWindow: () => invoke<void>("show_main_window"),
+  openExternalUrl: async (url: string): Promise<void> => {
+    try {
+      await openUrl(url);
+      return;
+    } catch {
+      // Browser preview fallback
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  },
   revealInFolder: (path: string) => invoke<void>("reveal_in_folder", { path }),
   openFilePath: (path: string) => invoke<void>("open_file_path", { path }),
   streamUrl: (url: string, subtitlePaths?: string[] | null, title?: string | null) =>

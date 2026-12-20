@@ -135,7 +135,7 @@ function Install-DebridBox {
         }
 
         Write-Step "Installing DebridBox $tagName..."
-        $proc = Start-Process -FilePath $setupPath -ArgumentList "/S" -PassThru -Wait
+        $proc = Start-Process -FilePath $setupPath -ArgumentList "/S","/UPDATE" -PassThru -Wait
         if ($proc.ExitCode -ne 0) {
             throw "Installer exited with code $($proc.ExitCode)."
         }
