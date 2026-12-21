@@ -674,7 +674,26 @@ export const SettingsView = memo(function SettingsView({
     }
   };
 
+  const [togglingPluginId, setTogglingPluginId] = useState<string | null>(null);
+
+  const togglePluginEngine = async (pluginId: string, nextEnabled: boolean) => {
+    setTogglingPluginId(pluginId);
+    try {
+      await api.toggleSearchPlugin(pluginId, nextEnabled);
+      onEnginesChanged();
+    } catch (err) {
+      onNotify("error", t("toast.actionFailed"), String(err));
+    } finally {
+      setTogglingPluginId(null);
+    }
+  };
+
   const builtInEngines = engines.filter((e) => e.built_in);
+  const pluginEngines = engines.filter((e) => !e.built_in && e.id.startsWith("plugin:"));
+  const displayedEngines = [...builtInEngines, ...pluginEngines];
+  const enabledDisplayedCount =
+    builtInEngines.filter((e) => draft.enabled_search_engines.includes(e.id)).length +
+    pluginEngines.filter((e) => e.enabled).length;
   const assocActive = Boolean(
     assocStatus?.magnet_registered && assocStatus?.torrent_registered
   );
@@ -974,7 +993,11 @@ export const SettingsView = memo(function SettingsView({
                       <button
                         type="button"
                         onClick={async () => {
-                          await api.requestAndroidStoragePermission().catch(() => {});
+                          try {
+                            await api.requestAndroidStoragePermission();
+                          } catch (err) {
+                            onNotify("error", t("toast.actionFailed"), String(err));
+                          }
                           onRefreshPlatformInfo?.();
                         }}
                         className={btnPrimaryCls}
@@ -993,7 +1016,11 @@ export const SettingsView = memo(function SettingsView({
                       <button
                         type="button"
                         onClick={async () => {
-                          await api.requestAndroidNotificationPermission().catch(() => {});
+                          try {
+                            await api.requestAndroidNotificationPermission();
+                          } catch (err) {
+                            onNotify("error", t("toast.actionFailed"), String(err));
+                          }
                           onRefreshPlatformInfo?.();
                         }}
                         className={btnPrimaryCls}
@@ -1639,8 +1666,8 @@ export const SettingsView = memo(function SettingsView({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-[#99896E]">
                     {t("settings.engines", {
-                      enabled: draft.enabled_search_engines.length,
-                      total: builtInEngines.length,
+                      enabled: enabledDisplayedCount,
+                      total: displayedEngines.length,
                     })}
                   </span>
                   <div className="flex items-center gap-2">
@@ -1671,9 +1698,14 @@ export const SettingsView = memo(function SettingsView({
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {builtInEngines.map((eng) => {
-                    const checked = draft.enabled_search_engines.includes(eng.id);
+                  {displayedEngines.map((eng) => {
+                    const isPlugin = !eng.built_in && eng.id.startsWith("plugin:");
+                    const pluginId = isPlugin ? eng.id.slice("plugin:".length) : "";
+                    const checked = isPlugin
+                      ? eng.enabled
+                      : draft.enabled_search_engines.includes(eng.id);
                     const health = healthMap[eng.id];
+                    const busy = isPlugin && togglingPluginId === pluginId;
                     return (
                       <label
                         key={eng.id}
@@ -1682,15 +1714,25 @@ export const SettingsView = memo(function SettingsView({
                           checked
                             ? "border-[#E78A4E]/40 bg-[#E78A4E]/10 text-[#EAE0CC]"
                             : "border-[#D4BE98]/10 bg-[#161619] text-[#99896E]"
-                        }`}
+                        } ${busy ? "opacity-60 pointer-events-none" : ""}`}
                       >
                         <input
                           type="checkbox"
                           checked={checked}
-                          onChange={() => toggleDefaultEngine(eng.id)}
+                          disabled={busy}
+                          onChange={() =>
+                            isPlugin
+                              ? togglePluginEngine(pluginId, !checked)
+                              : toggleDefaultEngine(eng.id)
+                          }
                           className="accent-[#E78A4E] shrink-0"
                         />
                         <span className="text-xs font-medium truncate flex-1">{eng.name}</span>
+                        {isPlugin && !health && (
+                          <span className="rounded bg-[#D4BE98]/10 px-1 py-0.5 text-[9px] font-mono text-[#99896E] shrink-0">
+                            .py
+                          </span>
+                        )}
                         {health && (
                           <span
                             title={health.error ?? `${health.result_count} results`}

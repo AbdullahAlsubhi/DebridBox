@@ -1515,14 +1515,30 @@ if (Get-Process -Id $targetPid -ErrorAction SilentlyContinue) {{
     Start-Sleep -Milliseconds 400
 }}
 {install_step}
-try {{
-    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class DbxUpdIcon {{ [DllImport("shell32.dll")] public static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2); }}'
-    [DbxUpdIcon]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
-}} catch {{}}
 $relaunch = '{ps_exe}'
 if (-not (Test-Path -LiteralPath $relaunch)) {{
     $relaunch = Join-Path $env:LOCALAPPDATA 'DebridRelay\debridrelay.exe'
 }}
+try {{
+    $programsDir = [Environment]::GetFolderPath('Programs')
+    if ([string]::IsNullOrWhiteSpace($programsDir)) {{
+        $programsDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
+    }}
+    $lnkPath = Join-Path $programsDir 'DebridRelay.lnk'
+    if ((Test-Path -LiteralPath $relaunch) -and (-not (Test-Path -LiteralPath $lnkPath))) {{
+        $wsh = New-Object -ComObject WScript.Shell
+        $sc = $wsh.CreateShortcut($lnkPath)
+        $sc.TargetPath = $relaunch
+        $sc.WorkingDirectory = Split-Path -Parent $relaunch
+        $sc.IconLocation = "$relaunch,0"
+        $sc.Description = 'DebridRelay - Debrid Search & Download Manager'
+        $sc.Save()
+    }}
+}} catch {{}}
+try {{
+    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class DbxUpdIcon {{ [DllImport("shell32.dll")] public static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2); }}'
+    [DbxUpdIcon]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+}} catch {{}}
 if (Test-Path -LiteralPath $relaunch) {{
     Start-Process -FilePath $relaunch
 }}

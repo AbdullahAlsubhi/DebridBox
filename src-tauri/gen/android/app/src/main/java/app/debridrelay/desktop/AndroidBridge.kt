@@ -100,47 +100,59 @@ object AndroidBridge {
         }
     }
 
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            Handler(Looper.getMainLooper()).post(block)
+        }
+    }
+
     @JvmStatic
     fun requestStoragePermission(context: Context) {
-        val act = currentActivity?.get()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                    data = Uri.parse("package:${context.packageName}")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                (act ?: context).startActivity(intent)
-            } catch (_: Exception) {
+        runOnMain {
+            val act = currentActivity?.get()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 try {
-                    val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                        data = Uri.parse("package:${context.packageName}")
+                        if (act == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
-                    (act ?: context).startActivity(fallback)
+                    (act ?: context).startActivity(intent)
                 } catch (_: Exception) {
+                    try {
+                        val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).apply {
+                            if (act == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        (act ?: context).startActivity(fallback)
+                    } catch (_: Exception) {
+                    }
                 }
+            } else if (act != null) {
+                ActivityCompat.requestPermissions(
+                    act,
+                    arrayOf(
+                        Manifest.permission.READ_EXTERNAL_STORAGE,
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE
+                    ),
+                    REQ_STORAGE
+                )
             }
-        } else if (act != null) {
-            ActivityCompat.requestPermissions(
-                act,
-                arrayOf(
-                    Manifest.permission.READ_EXTERNAL_STORAGE,
-                    Manifest.permission.WRITE_EXTERNAL_STORAGE
-                ),
-                REQ_STORAGE
-            )
         }
     }
 
     @JvmStatic
     fun requestNotificationPermission(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val act = currentActivity?.get()
-            if (act != null) {
-                ActivityCompat.requestPermissions(
-                    act,
-                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                    REQ_NOTIFICATIONS
-                )
+            runOnMain {
+                val act = currentActivity?.get()
+                if (act != null) {
+                    ActivityCompat.requestPermissions(
+                        act,
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        REQ_NOTIFICATIONS
+                    )
+                }
             }
         }
     }

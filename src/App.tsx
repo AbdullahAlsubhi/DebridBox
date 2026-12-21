@@ -1150,7 +1150,11 @@ export default function App() {
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => api.requestAndroidStoragePermission().catch(() => {})}
+                onClick={() =>
+                  api.requestAndroidStoragePermission().catch((err) => {
+                    notify("error", translate(appLang, "toast.actionFailed"), String(err));
+                  })
+                }
                 className="db-press min-h-[34px] rounded-lg bg-amber-500 px-3 py-1 text-[11px] font-bold text-slate-950"
               >
                 {translate(appLang, "common.allow")}

@@ -1,6 +1,6 @@
 # DebridRelay Windows Installer (1-line PowerShell installer)
 # Usage: irm https://raw.githubusercontent.com/AbdullahAlsubhi/DebridRelay/main/install.ps1 | iex
-# Optional env vars: DEBRIDRELAY_VERSION="0.12.0", DEBRIDRELAY_NO_LAUNCH="1", DEBRIDRELAY_DRY_RUN="1"
+# Optional env vars: DEBRIDRELAY_VERSION="0.12.1", DEBRIDRELAY_NO_LAUNCH="1", DEBRIDRELAY_DRY_RUN="1"
 
 $ErrorActionPreference = "Stop"
 
@@ -135,12 +135,14 @@ function Install-DebridRelay {
         }
 
         Write-Step "Installing DebridRelay $tagName..."
-        $proc = Start-Process -FilePath $setupPath -ArgumentList "/S","/UPDATE" -PassThru -Wait
+        $installedExe = Join-Path $env:LOCALAPPDATA "DebridRelay\debridrelay.exe"
+        $isUpgrade = Test-Path -LiteralPath $installedExe
+        $nsisArgs = if ($isUpgrade) { @("/S", "/UPDATE") } else { @("/S") }
+        $proc = Start-Process -FilePath $setupPath -ArgumentList $nsisArgs -PassThru -Wait
         if ($proc.ExitCode -ne 0) {
             throw "Installer exited with code $($proc.ExitCode)."
         }
 
-        $installedExe = Join-Path $env:LOCALAPPDATA "DebridRelay\debridrelay.exe"
         if (-not (Test-Path -LiteralPath $installedExe)) {
             $legacyExe = Join-Path $env:LOCALAPPDATA "DebridBox\debridbox.exe"
             if (($setupAsset.name -like "DebridBox_*") -and (Test-Path -LiteralPath $legacyExe)) {
@@ -149,6 +151,26 @@ function Install-DebridRelay {
                 throw "Installation finished, but $installedExe was not found."
             }
         }
+
+        # Ensure Start Menu shortcut exists so Windows Search finds DebridRelay immediately
+        try {
+            $programsDir = [Environment]::GetFolderPath("Programs")
+            if ([string]::IsNullOrWhiteSpace($programsDir)) {
+                $programsDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
+            }
+            if (-not (Test-Path -LiteralPath $programsDir)) {
+                New-Item -ItemType Directory -Path $programsDir -Force | Out-Null
+            }
+            $shortcutName = if ($installedExe -like "*debridbox.exe") { "DebridBox.lnk" } else { "DebridRelay.lnk" }
+            $lnkPath = Join-Path $programsDir $shortcutName
+            $wsh = New-Object -ComObject WScript.Shell
+            $sc = $wsh.CreateShortcut($lnkPath)
+            $sc.TargetPath = $installedExe
+            $sc.WorkingDirectory = Split-Path -Parent $installedExe
+            $sc.IconLocation = "$installedExe,0"
+            $sc.Description = "DebridRelay - Debrid Search & Download Manager"
+            $sc.Save()
+        } catch {}
 
         # Refresh Windows shell icon cache so new/updated taskbar & shortcut icons display immediately
         try {
