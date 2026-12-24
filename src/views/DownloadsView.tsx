@@ -3,6 +3,7 @@ import {
   ArrowUpDown,
   ArrowUpToLine,
   CheckCircle2,
+  CheckSquare,
   ChevronDown,
   ChevronUp,
   ClipboardCopy,
@@ -15,11 +16,13 @@ import {
   Info,
   Layers,
   ListOrdered,
+  Loader2,
   Pause,
   Play,
   Plus,
   Power,
   RotateCcw,
+  Square,
   Subtitles,
   Trash2,
   WifiOff,
@@ -61,6 +64,15 @@ interface DownloadsViewProps {
 type DlFilter = "all" | "active" | "completed" | "failed";
 type DlSort = "queue" | "folder" | "name" | "size" | "progress" | "newest";
 type DropZoneId = "downloading" | "queued" | "paused";
+
+interface PointerDragState {
+  task: DownloadTask;
+  x: number;
+  y: number;
+  offsetX: number;
+  offsetY: number;
+  width: number;
+}
 
 function queueOrderVal(t: DownloadTask): number {
   return typeof t.queue_order === "number" ? t.queue_order : 0;
@@ -144,13 +156,22 @@ export const DownloadsView = memo(function DownloadsView({
   const [pauseWarnTarget, setPauseWarnTarget] = useState<DownloadTask | null>(null);
   const [detailsTaskId, setDetailsTaskId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+  const [confirmBulkDeleteDisk, setConfirmBulkDeleteDisk] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState<"list" | "disk" | null>(null);
+  const [pointerDrag, setPointerDrag] = useState<PointerDragState | null>(null);
+  const draggingId = pointerDrag?.task.id ?? null;
   const [dropIndicator, setDropIndicator] = useState<{
     targetId: string;
     pos: "before" | "after";
   } | null>(null);
   const [dropZoneHover, setDropZoneHover] = useState<DropZoneId | null>(null);
   const speedHistoryRef = useRef<Map<string, number[]>>(new Map());
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const lastCheckedIdRef = useRef<string | null>(null);
+  const suppressClickUntilRef = useRef<number>(0);
+  const dropIndicatorRef = useRef<{ targetId: string; pos: "before" | "after" } | null>(null);
+  const dropZoneHoverRef = useRef<DropZoneId | null>(null);
   const isOneByOne = maxConcurrent <= 1;
 
   // Record lightweight 40-sample sparkline history per task without adding backend IPC overhead
@@ -308,10 +329,29 @@ export const DownloadsView = memo(function DownloadsView({
     return { downloading, queued, paused, completed };
   }, [filtered, useSteamSections]);
 
+  // Prune checked IDs that no longer exist in snapshot
+  useEffect(() => {
+    setCheckedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const live = new Set(snapshot.tasks.map((t) => t.id));
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (live.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [snapshot.tasks]);
+
   const clearDragState = useCallback(() => {
-    setDraggingId(null);
+    setPointerDrag(null);
+    dropIndicatorRef.current = null;
     setDropIndicator(null);
+    dropZoneHoverRef.current = null;
     setDropZoneHover(null);
+    document.body.style.userSelect = "";
+    document.body.style.cursor = "";
   }, []);
 
   const commitReorder = useCallback(
@@ -341,13 +381,27 @@ export const DownloadsView = memo(function DownloadsView({
         targetTask.status === "downloading" ||
         targetTask.status === "starting" ||
         targetTask.status === "queued";
+      const targetIsPaused =
+        targetTask.status === "paused" ||
+        targetTask.status === "failed" ||
+        targetTask.status === "cancelled";
+      const sourceIsLiveOrQueued =
+        sourceTask &&
+        (sourceTask.status === "downloading" ||
+          sourceTask.status === "starting" ||
+          sourceTask.status === "queued");
       const sourceIsInactive =
         sourceTask &&
         (sourceTask.status === "paused" ||
           sourceTask.status === "failed" ||
           sourceTask.status === "cancelled");
       const activate = targetIsLiveOrQueued && sourceIsInactive ? [sourceId] : [];
-      void commitReorder(without, activate);
+      void (async () => {
+        if (targetIsPaused && sourceIsLiveOrQueued) {
+          await api.pauseDownload(sourceId).catch(() => {});
+        }
+        await commitReorder(without, activate);
+      })();
     },
     [clearDragState, queueOrderedTasks, commitReorder]
   );
@@ -363,7 +417,6 @@ export const DownloadsView = memo(function DownloadsView({
       if (zone === "downloading") {
         insertAt = 0;
       } else if (zone === "queued") {
-        // Place right after currently downloading/starting items, at the end of queued items
         const afterActiveIdx = without.findIndex(
           (t) => t.status !== "downloading" && t.status !== "starting" && t.status !== "queued"
         );
@@ -371,6 +424,10 @@ export const DownloadsView = memo(function DownloadsView({
       }
       const nextIds = without.map((t) => t.id);
       nextIds.splice(insertAt, 0, sourceId);
+      const sourceIsLiveOrQueued =
+        sourceTask.status === "downloading" ||
+        sourceTask.status === "starting" ||
+        sourceTask.status === "queued";
       const activate =
         (zone === "downloading" || zone === "queued") &&
         (sourceTask.status === "paused" ||
@@ -378,9 +435,283 @@ export const DownloadsView = memo(function DownloadsView({
           sourceTask.status === "cancelled")
           ? [sourceId]
           : [];
-      void commitReorder(nextIds, activate);
+      void (async () => {
+        if (zone === "paused" && sourceIsLiveOrQueued) {
+          await api.pauseDownload(sourceId).catch(() => {});
+        }
+        await commitReorder(nextIds, activate);
+      })();
     },
     [clearDragState, queueOrderedTasks, commitReorder]
+  );
+
+  // Refs kept fresh so window pointer listeners always see current queue & drop callbacks
+  const queueOrderedTasksRef = useRef(queueOrderedTasks);
+  queueOrderedTasksRef.current = queueOrderedTasks;
+  const handleDropOnCardRef = useRef(handleDropOnCard);
+  handleDropOnCardRef.current = handleDropOnCard;
+  const handleDropOnSectionRef = useRef(handleDropOnSection);
+  handleDropOnSectionRef.current = handleDropOnSection;
+
+  // Pointer-event drag-and-drop (avoids WebView2/Tauri OLE drag conflict that shows 🚫 cursor)
+  const beginQueuePointerDrag = useCallback(
+    (task: DownloadTask, e: React.PointerEvent<HTMLElement>, fromHandle: boolean) => {
+      if (e.button !== 0) return;
+      if (queueOrderedTasksRef.current.length <= 1) return;
+      if (!fromHandle) {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest("button, a, input, select, textarea, [data-no-drag='true']")) {
+          return;
+        }
+      } else {
+        e.preventDefault();
+      }
+
+      const cardEl = (e.currentTarget.closest("[data-queue-card-id]") ??
+        e.currentTarget) as HTMLElement;
+      const rect = cardEl.getBoundingClientRect();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const offsetX = Math.min(Math.max(startX - rect.left, 16), Math.min(rect.width, 460) - 16);
+      const offsetY = Math.min(Math.max(startY - rect.top, 12), Math.max(rect.height, 44) - 12);
+      const ghostWidth = Math.min(rect.width, 520);
+      let started = false;
+
+      const updateHitTest = (clientX: number, clientY: number) => {
+        const scroller = listScrollRef.current;
+        if (!scroller) return;
+
+        // Smooth edge auto-scroll when dragging near top or bottom of queue list
+        const sRect = scroller.getBoundingClientRect();
+        const edge = 56;
+        if (clientY < sRect.top + edge) {
+          scroller.scrollTop -= Math.max(4, Math.round(((sRect.top + edge - clientY) / edge) * 18));
+        } else if (clientY > sRect.bottom - edge) {
+          scroller.scrollTop += Math.max(
+            4,
+            Math.round(((clientY - (sRect.bottom - edge)) / edge) * 18)
+          );
+        }
+
+        // 1. Hit-test queue cards
+        const cardNodes = scroller.querySelectorAll<HTMLElement>("[data-queue-card-id]");
+        for (const node of cardNodes) {
+          const cid = node.dataset.queueCardId;
+          if (!cid || cid === task.id) continue;
+          const r = node.getBoundingClientRect();
+          if (clientY >= r.top - 7 && clientY <= r.bottom + 7) {
+            const pos: "before" | "after" = clientY < r.top + r.height / 2 ? "before" : "after";
+            if (
+              dropIndicatorRef.current?.targetId !== cid ||
+              dropIndicatorRef.current?.pos !== pos
+            ) {
+              dropIndicatorRef.current = { targetId: cid, pos };
+              setDropIndicator({ targetId: cid, pos });
+            }
+            if (dropZoneHoverRef.current !== null) {
+              dropZoneHoverRef.current = null;
+              setDropZoneHover(null);
+            }
+            return;
+          }
+        }
+
+        // 2. Hit-test section drop zones (empty Downloading Now / Up Next / Paused)
+        const zoneNodes = scroller.querySelectorAll<HTMLElement>("[data-drop-zone]");
+        for (const zNode of zoneNodes) {
+          const z = zNode.dataset.dropZone as DropZoneId | undefined;
+          if (!z) continue;
+          const r = zNode.getBoundingClientRect();
+          if (
+            clientY >= r.top - 8 &&
+            clientY <= r.bottom + 8 &&
+            clientX >= r.left - 8 &&
+            clientX <= r.right + 8
+          ) {
+            if (dropZoneHoverRef.current !== z) {
+              dropZoneHoverRef.current = z;
+              setDropZoneHover(z);
+            }
+            if (dropIndicatorRef.current !== null) {
+              dropIndicatorRef.current = null;
+              setDropIndicator(null);
+            }
+            return;
+          }
+        }
+
+        if (dropIndicatorRef.current !== null) {
+          dropIndicatorRef.current = null;
+          setDropIndicator(null);
+        }
+        if (dropZoneHoverRef.current !== null) {
+          dropZoneHoverRef.current = null;
+          setDropZoneHover(null);
+        }
+      };
+
+      const cleanup = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("keydown", onKeyDown);
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        if (!started) {
+          const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
+          if (dist < (fromHandle ? 3 : 7)) return;
+          started = true;
+          try {
+            window.getSelection()?.removeAllRanges();
+          } catch {
+            // ignore
+          }
+          document.body.style.userSelect = "none";
+          document.body.style.cursor = "grabbing";
+        }
+        setPointerDrag({
+          task,
+          x: ev.clientX,
+          y: ev.clientY,
+          offsetX,
+          offsetY,
+          width: ghostWidth,
+        });
+        updateHitTest(ev.clientX, ev.clientY);
+      };
+
+      const onUp = () => {
+        cleanup();
+        if (!started) return;
+        suppressClickUntilRef.current = Date.now() + 200;
+        const ind = dropIndicatorRef.current;
+        const zone = dropZoneHoverRef.current;
+        if (ind) {
+          const targetTask = queueOrderedTasksRef.current.find((x) => x.id === ind.targetId);
+          if (targetTask) {
+            handleDropOnCardRef.current(task.id, targetTask, ind.pos);
+            return;
+          }
+        } else if (zone) {
+          handleDropOnSectionRef.current(task.id, zone);
+          return;
+        }
+        clearDragState();
+      };
+
+      const onCancel = () => {
+        cleanup();
+        if (started) clearDragState();
+      };
+
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === "Escape") {
+          cleanup();
+          clearDragState();
+        }
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("keydown", onKeyDown);
+    },
+    [clearDragState]
+  );
+
+  // Multi-select helpers (especially handy for deleting multiple completed downloads in one click)
+  const toggleCheckTask = useCallback(
+    (taskId: string, shiftKey: boolean, scopeIds: string[]) => {
+      setConfirmBulkDeleteDisk(false);
+      setCheckedIds((prev) => {
+        const next = new Set(prev);
+        if (shiftKey && lastCheckedIdRef.current && scopeIds.includes(lastCheckedIdRef.current)) {
+          const a = scopeIds.indexOf(lastCheckedIdRef.current);
+          const b = scopeIds.indexOf(taskId);
+          if (a !== -1 && b !== -1) {
+            const [lo, hi] = a <= b ? [a, b] : [b, a];
+            const shouldSelect = !prev.has(taskId);
+            for (let i = lo; i <= hi; i++) {
+              if (shouldSelect) next.add(scopeIds[i]);
+              else next.delete(scopeIds[i]);
+            }
+            return next;
+          }
+        }
+        if (next.has(taskId)) next.delete(taskId);
+        else next.add(taskId);
+        return next;
+      });
+      lastCheckedIdRef.current = taskId;
+    },
+    []
+  );
+
+  const toggleSelectScope = useCallback((scopeIds: string[]) => {
+    setConfirmBulkDeleteDisk(false);
+    if (scopeIds.length === 0) return;
+    setCheckedIds((prev) => {
+      const allSelected = scopeIds.every((id) => prev.has(id));
+      const next = new Set(prev);
+      if (allSelected) {
+        for (const id of scopeIds) next.delete(id);
+      } else {
+        for (const id of scopeIds) next.add(id);
+      }
+      return next;
+    });
+  }, []);
+
+  const checkedTasks = useMemo(
+    () => snapshot.tasks.filter((t) => checkedIds.has(t.id)),
+    [snapshot.tasks, checkedIds]
+  );
+
+  const checkedTotalBytes = useMemo(
+    () => checkedTasks.reduce((acc, t) => acc + (t.total_bytes || t.downloaded_bytes || 0), 0),
+    [checkedTasks]
+  );
+
+  const handleBulkRemove = useCallback(
+    async (deleteFiles: boolean) => {
+      if (checkedTasks.length === 0 || bulkBusy !== null) return;
+      if (deleteFiles && !confirmBulkDeleteDisk) {
+        setConfirmBulkDeleteDisk(true);
+        return;
+      }
+      setBulkBusy(deleteFiles ? "disk" : "list");
+      let done = 0;
+      let failed = 0;
+      for (const item of checkedTasks) {
+        try {
+          await api.removeDownload(item.id, deleteFiles);
+          done++;
+        } catch {
+          failed++;
+        }
+      }
+      setBulkBusy(null);
+      setConfirmBulkDeleteDisk(false);
+      setCheckedIds(new Set());
+      if (done > 0) {
+        const label = formatPlural(lang, done, COUNT_ITEMS);
+        onNotify(
+          deleteFiles ? "success" : "info",
+          deleteFiles
+            ? t("toast.deletedFilesCount", { items: label })
+            : t("toast.removedListCount", { items: label }),
+          failed > 0 ? t("toast.failedCount", { count: failed }) : undefined
+        );
+      } else if (failed > 0) {
+        onNotify(
+          "error",
+          deleteFiles ? t("toast.deleteFileFailed") : t("toast.removeFailed"),
+          t("toast.failedCount", { count: failed })
+        );
+      }
+    },
+    [checkedTasks, bulkBusy, confirmBulkDeleteDisk, lang, onNotify, t]
   );
 
   const handleNudgeTask = useCallback(
@@ -663,10 +994,84 @@ export const DownloadsView = memo(function DownloadsView({
             )}
           </div>
         </div>
+
+        {/* Multi-Select Bulk Action Bar */}
+        {checkedTasks.length > 0 && (
+          <div className="db-banner-enter flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E78A4E]/35 bg-[#E78A4E]/10 px-3.5 py-2 text-xs">
+            <div className="flex items-center gap-2 text-[#EAE0CC] font-medium tabular-nums">
+              <span>
+                {t("downloads.selectedSummary", {
+                  items: formatPlural(lang, checkedTasks.length, COUNT_ITEMS),
+                  size: formatBytes(checkedTotalBytes),
+                })}
+              </span>
+              {filtered.length > checkedTasks.length && (
+                <button
+                  type="button"
+                  onClick={() => toggleSelectScope(filtered.map((x) => x.id))}
+                  disabled={bulkBusy !== null}
+                  className="rounded-md border border-white/[0.1] bg-white/[0.05] hover:bg-white/[0.1] px-2 py-0.5 text-[11px] text-slate-200 cursor-pointer disabled:opacity-50"
+                >
+                  {t("common.selectAll")} ({filtered.length})
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCheckedIds(new Set());
+                  setConfirmBulkDeleteDisk(false);
+                }}
+                disabled={bulkBusy !== null}
+                className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.08] px-2.5 py-1 text-xs text-slate-200 cursor-pointer disabled:opacity-50"
+              >
+                <X className="h-3 w-3" />
+                <span>{t("common.clear")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleBulkRemove(false)}
+                disabled={bulkBusy !== null}
+                className="db-press inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.06] hover:bg-white/[0.12] px-3 py-1 text-xs font-medium text-slate-100 cursor-pointer disabled:opacity-50"
+              >
+                {bulkBusy === "list" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <X className="h-3.5 w-3.5" />
+                )}
+                <span>{t("downloads.removeSelectedList", { count: checkedTasks.length })}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleBulkRemove(true)}
+                disabled={bulkBusy !== null}
+                className={`db-press inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold text-white cursor-pointer disabled:opacity-50 ${
+                  confirmBulkDeleteDisk
+                    ? "bg-rose-600 hover:bg-rose-500 ring-2 ring-rose-400/50"
+                    : "bg-rose-600/85 hover:bg-rose-600"
+                }`}
+              >
+                {bulkBusy === "disk" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {bulkBusy === "disk"
+                    ? t("cloud.deleting")
+                    : confirmBulkDeleteDisk
+                    ? t("downloads.confirmDeleteDisk", { count: checkedTasks.length })
+                    : t("downloads.deleteSelectedDisk", { count: checkedTasks.length })}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Downloads List */}
-      <div className="flex-1 overflow-y-auto p-3.5 md:p-5 space-y-3">
+      <div ref={listScrollRef} className="flex-1 overflow-y-auto p-3.5 md:p-5 space-y-3">
         {filtered.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center p-8">
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white/[0.04] border border-white/[0.07] mb-3">
@@ -680,10 +1085,26 @@ export const DownloadsView = memo(function DownloadsView({
             </p>
           </div>
         ) : folderGroups ? (
-          folderGroups.map((group) => (
+          folderGroups.map((group) => {
+            const groupIds = group.tasks.map((x) => x.id);
+            const allGroupChecked =
+              groupIds.length > 0 && groupIds.every((id) => checkedIds.has(id));
+            return (
             <section key={group.key || "__default__"} className="space-y-2.5">
               <div className="sticky top-0 z-10 flex items-center justify-between gap-2 rounded-xl border border-[#D4BE98]/15 bg-[#151518]/95 md:backdrop-blur px-3.5 py-2 text-xs">
                 <div className="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => toggleSelectScope(groupIds)}
+                    title={allGroupChecked ? t("common.unselect") : t("common.selectAll")}
+                    className="shrink-0 text-slate-400 hover:text-[#E78A4E] cursor-pointer"
+                  >
+                    {allGroupChecked ? (
+                      <CheckSquare className="h-3.5 w-3.5 text-[#E78A4E]" />
+                    ) : (
+                      <Square className="h-3.5 w-3.5" />
+                    )}
+                  </button>
                   <FolderOpen className="h-3.5 w-3.5 text-[#E78A4E] shrink-0" />
                   <span
                     dir="ltr"
@@ -715,6 +1136,8 @@ export const DownloadsView = memo(function DownloadsView({
                     key={task.id}
                     task={task}
                     selected={selectedId === task.id}
+                    checked={checkedIds.has(task.id)}
+                    onToggleCheck={(shift) => toggleCheckTask(task.id, shift, groupIds)}
                     onSelect={() => setSelectedId(task.id)}
                     speedUnit={speedUnit}
                     isAndroid={isAndroid}
@@ -766,26 +1189,12 @@ export const DownloadsView = memo(function DownloadsView({
                 ))}
               </div>
             </section>
-          ))
+            );
+          })
         ) : steamSections ? (
           <div className="space-y-4">
             {(steamSections.downloading.length > 0 || draggingId !== null) && (
-              <section
-                className="space-y-2"
-                onDragOver={(e) => {
-                  if (!draggingId) return;
-                  e.preventDefault();
-                  setDropZoneHover("downloading");
-                }}
-                onDragLeave={() => {
-                  if (dropZoneHover === "downloading") setDropZoneHover(null);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const sid = e.dataTransfer.getData("text/plain") || draggingId;
-                  if (sid) handleDropOnSection(sid, "downloading");
-                }}
-              >
+              <section className="space-y-2">
                 <div className="flex items-center justify-between gap-2 px-1 text-[11px] font-semibold uppercase tracking-wider text-[#99896E]">
                   <span className="inline-flex items-center gap-2">
                     <span className="h-1.5 w-1.5 rounded-full bg-[#E78A4E]" />
@@ -799,9 +1208,10 @@ export const DownloadsView = memo(function DownloadsView({
                 </div>
                 {steamSections.downloading.length === 0 ? (
                   <div
+                    data-drop-zone="downloading"
                     className={`rounded-xl border border-dashed px-4 py-3 text-center text-xs transition-colors ${
                       dropZoneHover === "downloading"
-                        ? "border-[#E78A4E] bg-[#E78A4E]/12 text-[#EAE0CC]"
+                        ? "border-[#E78A4E] bg-[#E78A4E]/15 text-[#EAE0CC]"
                         : "border-white/[0.12] bg-white/[0.02] text-slate-500"
                     }`}
                   >
@@ -811,12 +1221,18 @@ export const DownloadsView = memo(function DownloadsView({
                   <div className="space-y-2.5">
                     {steamSections.downloading.map((task) => {
                       const qIdx = queueOrderedTasks.findIndex((x) => x.id === task.id);
+                      const scopeIds = steamSections.downloading.map((x) => x.id);
                       return (
                         <DownloadCard
                           key={task.id}
                           task={task}
                           selected={selectedId === task.id}
-                          onSelect={() => setSelectedId(task.id)}
+                          checked={checkedIds.has(task.id)}
+                          onToggleCheck={(shift) => toggleCheckTask(task.id, shift, scopeIds)}
+                          onSelect={() => {
+                            if (Date.now() < suppressClickUntilRef.current) return;
+                            setSelectedId(task.id);
+                          }}
                           speedUnit={speedUnit}
                           isAndroid={isAndroid}
                           isVideo={isVideoName(task.name)}
@@ -831,16 +1247,11 @@ export const DownloadsView = memo(function DownloadsView({
                           canMoveDown={qIdx >= 0 && qIdx < queueOrderedTasks.length - 1}
                           onMoveUp={() => handleNudgeTask(task, "up")}
                           onMoveDown={() => handleNudgeTask(task, "down")}
-                          onDragStartCard={() => setDraggingId(task.id)}
-                          onDragOverCard={(pos) => {
-                            if (draggingId && draggingId !== task.id) {
-                              setDropZoneHover(null);
-                              setDropIndicator({ targetId: task.id, pos });
-                            }
-                          }}
-                          onDropOnCard={(sid, pos) => handleDropOnCard(sid, task, pos)}
-                          onDragEndCard={clearDragState}
+                          onPointerDragStart={(e, fromHandle) =>
+                            beginQueuePointerDrag(task, e, fromHandle)
+                          }
                           onOpenDetails={() => {
+                            if (Date.now() < suppressClickUntilRef.current) return;
                             setSelectedId(task.id);
                             setDetailsTaskId(task.id);
                           }}
@@ -897,30 +1308,16 @@ export const DownloadsView = memo(function DownloadsView({
             {(steamSections.queued.length > 0 ||
               draggingId !== null ||
               (steamSections.downloading.length > 0 && steamSections.paused.length > 0)) && (
-              <section
-                className="space-y-2"
-                onDragOver={(e) => {
-                  if (!draggingId) return;
-                  e.preventDefault();
-                  setDropZoneHover("queued");
-                }}
-                onDragLeave={() => {
-                  if (dropZoneHover === "queued") setDropZoneHover(null);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const sid = e.dataTransfer.getData("text/plain") || draggingId;
-                  if (sid) handleDropOnSection(sid, "queued");
-                }}
-              >
+              <section className="space-y-2">
                 <div className="flex items-center justify-between gap-2 px-1 text-[11px] font-semibold uppercase tracking-wider text-[#99896E]">
                   <span>{t("downloads.section.upNext", { count: steamSections.queued.length })}</span>
                 </div>
                 {steamSections.queued.length === 0 ? (
                   <div
+                    data-drop-zone="queued"
                     className={`rounded-xl border border-dashed px-4 py-3 text-center text-xs transition-colors ${
                       dropZoneHover === "queued"
-                        ? "border-[#E78A4E] bg-[#E78A4E]/12 text-[#EAE0CC]"
+                        ? "border-[#E78A4E] bg-[#E78A4E]/15 text-[#EAE0CC]"
                         : "border-white/[0.12] bg-white/[0.02] text-slate-500"
                     }`}
                   >
@@ -930,12 +1327,18 @@ export const DownloadsView = memo(function DownloadsView({
                   <div className="space-y-2.5">
                     {steamSections.queued.map((task) => {
                       const qIdx = queueOrderedTasks.findIndex((x) => x.id === task.id);
+                      const scopeIds = steamSections.queued.map((x) => x.id);
                       return (
                         <DownloadCard
                           key={task.id}
                           task={task}
                           selected={selectedId === task.id}
-                          onSelect={() => setSelectedId(task.id)}
+                          checked={checkedIds.has(task.id)}
+                          onToggleCheck={(shift) => toggleCheckTask(task.id, shift, scopeIds)}
+                          onSelect={() => {
+                            if (Date.now() < suppressClickUntilRef.current) return;
+                            setSelectedId(task.id);
+                          }}
                           speedUnit={speedUnit}
                           isAndroid={isAndroid}
                           isVideo={isVideoName(task.name)}
@@ -950,16 +1353,11 @@ export const DownloadsView = memo(function DownloadsView({
                           canMoveDown={qIdx >= 0 && qIdx < queueOrderedTasks.length - 1}
                           onMoveUp={() => handleNudgeTask(task, "up")}
                           onMoveDown={() => handleNudgeTask(task, "down")}
-                          onDragStartCard={() => setDraggingId(task.id)}
-                          onDragOverCard={(pos) => {
-                            if (draggingId && draggingId !== task.id) {
-                              setDropZoneHover(null);
-                              setDropIndicator({ targetId: task.id, pos });
-                            }
-                          }}
-                          onDropOnCard={(sid, pos) => handleDropOnCard(sid, task, pos)}
-                          onDragEndCard={clearDragState}
+                          onPointerDragStart={(e, fromHandle) =>
+                            beginQueuePointerDrag(task, e, fromHandle)
+                          }
                           onOpenDetails={() => {
+                            if (Date.now() < suppressClickUntilRef.current) return;
                             setSelectedId(task.id);
                             setDetailsTaskId(task.id);
                           }}
@@ -1005,20 +1403,38 @@ export const DownloadsView = memo(function DownloadsView({
               </section>
             )}
 
-            {steamSections.paused.length > 0 && (
+            {(steamSections.paused.length > 0 || draggingId !== null) && (
               <section className="space-y-2">
                 <div className="flex items-center justify-between gap-2 px-1 text-[11px] font-semibold uppercase tracking-wider text-[#766A56]">
                   <span>{t("downloads.section.paused", { count: steamSections.paused.length })}</span>
                 </div>
+                {steamSections.paused.length === 0 ? (
+                  <div
+                    data-drop-zone="paused"
+                    className={`rounded-xl border border-dashed px-4 py-3 text-center text-xs transition-colors ${
+                      dropZoneHover === "paused"
+                        ? "border-[#E78A4E] bg-[#E78A4E]/15 text-[#EAE0CC]"
+                        : "border-white/[0.12] bg-white/[0.02] text-slate-500"
+                    }`}
+                  >
+                    {t("downloads.dropToPause")}
+                  </div>
+                ) : (
                 <div className="space-y-2.5">
                   {steamSections.paused.map((task) => {
                     const qIdx = queueOrderedTasks.findIndex((x) => x.id === task.id);
+                    const scopeIds = steamSections.paused.map((x) => x.id);
                     return (
                       <DownloadCard
                         key={task.id}
                         task={task}
                         selected={selectedId === task.id}
-                        onSelect={() => setSelectedId(task.id)}
+                        checked={checkedIds.has(task.id)}
+                        onToggleCheck={(shift) => toggleCheckTask(task.id, shift, scopeIds)}
+                        onSelect={() => {
+                          if (Date.now() < suppressClickUntilRef.current) return;
+                          setSelectedId(task.id);
+                        }}
                         speedUnit={speedUnit}
                         isAndroid={isAndroid}
                         isVideo={isVideoName(task.name)}
@@ -1033,16 +1449,11 @@ export const DownloadsView = memo(function DownloadsView({
                         canMoveDown={qIdx >= 0 && qIdx < queueOrderedTasks.length - 1}
                         onMoveUp={() => handleNudgeTask(task, "up")}
                         onMoveDown={() => handleNudgeTask(task, "down")}
-                        onDragStartCard={() => setDraggingId(task.id)}
-                        onDragOverCard={(pos) => {
-                          if (draggingId && draggingId !== task.id) {
-                            setDropZoneHover(null);
-                            setDropIndicator({ targetId: task.id, pos });
-                          }
-                        }}
-                        onDropOnCard={(sid, pos) => handleDropOnCard(sid, task, pos)}
-                        onDragEndCard={clearDragState}
+                        onPointerDragStart={(e, fromHandle) =>
+                          beginQueuePointerDrag(task, e, fromHandle)
+                        }
                         onOpenDetails={() => {
+                          if (Date.now() < suppressClickUntilRef.current) return;
                           setSelectedId(task.id);
                           setDetailsTaskId(task.id);
                         }}
@@ -1084,15 +1495,31 @@ export const DownloadsView = memo(function DownloadsView({
                     );
                   })}
                 </div>
+                )}
               </section>
             )}
 
-            {steamSections.completed.length > 0 && (
+            {steamSections.completed.length > 0 && (() => {
+              const completedIds = steamSections.completed.map((x) => x.id);
+              const allCompletedChecked = completedIds.every((id) => checkedIds.has(id));
+              return (
               <section className="space-y-2">
                 <div className="flex items-center justify-between gap-2 px-1 text-[11px] font-semibold uppercase tracking-wider text-[#766A56]">
                   <span>
                     {t("downloads.section.completed", { count: steamSections.completed.length })}
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => toggleSelectScope(completedIds)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.08] px-2 py-0.5 text-[10px] font-medium normal-case tracking-normal text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    {allCompletedChecked ? (
+                      <CheckSquare className="h-3 w-3 text-[#E78A4E]" />
+                    ) : (
+                      <Square className="h-3 w-3 text-slate-400" />
+                    )}
+                    <span>{allCompletedChecked ? t("common.unselect") : t("common.selectAll")}</span>
+                  </button>
                 </div>
                 <div className="space-y-2.5">
                   {steamSections.completed.map((task) => (
@@ -1100,6 +1527,8 @@ export const DownloadsView = memo(function DownloadsView({
                       key={task.id}
                       task={task}
                       selected={selectedId === task.id}
+                      checked={checkedIds.has(task.id)}
+                      onToggleCheck={(shift) => toggleCheckTask(task.id, shift, completedIds)}
                       onSelect={() => setSelectedId(task.id)}
                       speedUnit={speedUnit}
                       isAndroid={isAndroid}
@@ -1146,14 +1575,37 @@ export const DownloadsView = memo(function DownloadsView({
                   ))}
                 </div>
               </section>
-            )}
+              );
+            })()}
           </div>
-        ) : (
-          filtered.map((task) => (
+        ) : (() => {
+          const flatIds = filtered.map((x) => x.id);
+          const allFlatChecked = flatIds.length > 0 && flatIds.every((id) => checkedIds.has(id));
+          return (
+          <div className="space-y-2.5">
+            {filtered.length > 1 && (
+              <div className="flex items-center justify-end px-1">
+                <button
+                  type="button"
+                  onClick={() => toggleSelectScope(flatIds)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.08] px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:text-white cursor-pointer"
+                >
+                  {allFlatChecked ? (
+                    <CheckSquare className="h-3.5 w-3.5 text-[#E78A4E]" />
+                  ) : (
+                    <Square className="h-3.5 w-3.5 text-slate-400" />
+                  )}
+                  <span>{allFlatChecked ? t("common.unselect") : t("common.selectAll")}</span>
+                </button>
+              </div>
+            )}
+            {filtered.map((task) => (
             <DownloadCard
               key={task.id}
               task={task}
               selected={selectedId === task.id}
+              checked={checkedIds.has(task.id)}
+              onToggleCheck={(shift) => toggleCheckTask(task.id, shift, flatIds)}
               onSelect={() => setSelectedId(task.id)}
               speedUnit={speedUnit}
               isAndroid={isAndroid}
@@ -1202,9 +1654,40 @@ export const DownloadsView = memo(function DownloadsView({
                 wrap(() => api.revealInFolder(task.file_path), t("toast.openFolderFailed"))
               }
             />
-          ))
-        )}
+            ))}
+          </div>
+          );
+        })()}
       </div>
+
+      {/* Floating Steam-style Pointer Drag Ghost */}
+      {pointerDrag && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed top-0 left-0 z-50 rounded-xl border border-[#E78A4E]/70 bg-[#1B1B1E]/95 px-4 py-3 shadow-[0_18px_40px_rgba(0,0,0,0.65)] backdrop-blur-md"
+          style={{
+            width: `${pointerDrag.width}px`,
+            transform: `translate3d(${Math.round(pointerDrag.x - pointerDrag.offsetX)}px, ${Math.round(
+              pointerDrag.y - pointerDrag.offsetY
+            )}px, 0)`,
+          }}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <GripVertical className="h-4 w-4 text-[#E78A4E] shrink-0" />
+            <span dir="auto" className="text-sm font-medium text-white truncate flex-1">
+              {pointerDrag.task.name}
+            </span>
+            <span className="text-xs font-semibold text-[#E78A4E] tabular-nums shrink-0" dir="ltr">
+              {pointerDrag.task.total_bytes > 0
+                ? `${Math.min(
+                    100,
+                    (pointerDrag.task.downloaded_bytes / pointerDrag.task.total_bytes) * 100
+                  ).toFixed(1)}%`
+                : "0.0%"}
+            </span>
+          </div>
+        </div>
+      )}
 
       <DownloadDetailsDrawer
         task={detailsTask}
@@ -1254,6 +1737,8 @@ export const DownloadsView = memo(function DownloadsView({
 interface DownloadCardProps {
   task: DownloadTask;
   selected?: boolean;
+  checked?: boolean;
+  onToggleCheck?: (shiftKey: boolean) => void;
   onSelect?: () => void;
   speedUnit: SpeedUnit;
   isAndroid: boolean;
@@ -1267,10 +1752,7 @@ interface DownloadCardProps {
   canMoveDown?: boolean;
   onMoveUp?: () => void;
   onMoveDown?: () => void;
-  onDragStartCard?: () => void;
-  onDragOverCard?: (pos: "before" | "after") => void;
-  onDropOnCard?: (sourceId: string, pos: "before" | "after") => void;
-  onDragEndCard?: () => void;
+  onPointerDragStart?: (e: React.PointerEvent<HTMLElement>, fromHandle: boolean) => void;
   onOpenDetails: () => void;
   onExtract: () => void;
   onCopyDebug: () => void;
@@ -1287,6 +1769,8 @@ interface DownloadCardProps {
 const DownloadCard = memo(function DownloadCard({
   task,
   selected = false,
+  checked = false,
+  onToggleCheck,
   onSelect,
   speedUnit,
   isAndroid,
@@ -1300,10 +1784,7 @@ const DownloadCard = memo(function DownloadCard({
   canMoveDown = false,
   onMoveUp,
   onMoveDown,
-  onDragStartCard,
-  onDragOverCard,
-  onDropOnCard,
-  onDragEndCard,
+  onPointerDragStart,
   onOpenDetails,
   onExtract,
   onCopyDebug,
@@ -1335,38 +1816,21 @@ const DownloadCard = memo(function DownloadCard({
 
   return (
     <div
-      draggable={draggableQueue}
-      onDragStart={(e) => {
-        if (!draggableQueue) return;
-        e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData("text/plain", task.id);
-        onDragStartCard?.();
+      data-queue-card-id={draggableQueue ? task.id : undefined}
+      onPointerDown={(e) => {
+        if (draggableQueue && onPointerDragStart) {
+          onPointerDragStart(e, false);
+        }
       }}
-      onDragOver={(e) => {
-        if (!draggableQueue) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const rect = e.currentTarget.getBoundingClientRect();
-        const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
-        onDragOverCard?.(pos);
-      }}
-      onDrop={(e) => {
-        if (!draggableQueue) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const rect = e.currentTarget.getBoundingClientRect();
-        const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
-        const sid = e.dataTransfer.getData("text/plain");
-        if (sid) onDropOnCard?.(sid, pos);
-      }}
-      onDragEnd={() => onDragEndCard?.()}
       onClick={onSelect}
-      className={`relative rounded-xl border bg-[#111622] px-4 py-3.5 space-y-3 transition-all duration-150 ${
+      className={`relative rounded-xl border px-4 py-3.5 space-y-3 transition-all duration-150 ${
         isDragging
-          ? "opacity-45 scale-[0.99] border-[#E78A4E]/50"
+          ? "opacity-35 scale-[0.99] border-dashed border-[#E78A4E]/60 bg-[#111622]"
+          : checked
+          ? "border-[#E78A4E]/55 bg-[#E78A4E]/[0.07]"
           : selected
-          ? "border-[#E78A4E]/45"
-          : "border-white/[0.07] hover:border-[#D4BE98]/20"
+          ? "border-[#E78A4E]/45 bg-[#111622]"
+          : "border-white/[0.07] bg-[#111622] hover:border-[#D4BE98]/20"
       }`}
     >
       {dropPos === "before" && (
@@ -1381,16 +1845,42 @@ const DownloadCard = memo(function DownloadCard({
           className="pointer-events-none absolute -bottom-[5px] inset-x-2 h-[3px] rounded-full bg-[#E78A4E] shadow-[0_0_8px_rgba(231,138,78,0.75)]"
         />
       )}
-      {/* Row 1: Drag Handle + Filename + Badges + Actions */}
+      {/* Row 1: Drag Handle + Checkbox + Filename + Badges + Actions */}
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5 sm:gap-3">
         <div className="flex items-start gap-2.5 min-w-0 flex-1 w-full">
           {draggableQueue && (
             <div
+              role="button"
+              tabIndex={-1}
+              data-drag-handle="true"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onPointerDragStart?.(e, true);
+              }}
               title={t("downloads.dragReorderHint")}
-              className="mt-0.5 flex flex-col items-center justify-center text-[#766A56] hover:text-[#EAE0CC] cursor-grab active:cursor-grabbing shrink-0 select-none"
+              className="mt-0.5 flex flex-col items-center justify-center text-[#766A56] hover:text-[#EAE0CC] cursor-grab active:cursor-grabbing shrink-0 select-none touch-none"
             >
               <GripVertical className="h-4 w-4" />
             </div>
+          )}
+          {onToggleCheck && (
+            <button
+              type="button"
+              data-no-drag="true"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleCheck(e.shiftKey);
+              }}
+              title={t("downloads.selectForBulk")}
+              aria-label={t("downloads.selectForBulk")}
+              className="mt-0.5 shrink-0 text-slate-500 hover:text-[#E78A4E] cursor-pointer"
+            >
+              {checked ? (
+                <CheckSquare className="h-4 w-4 text-[#E78A4E]" />
+              ) : (
+                <Square className="h-4 w-4" />
+              )}
+            </button>
           )}
           <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">

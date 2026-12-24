@@ -229,6 +229,7 @@ export const api = {
     accountId?: string | null;
     saveDir?: string | null;
     fetchSubtitles?: boolean | null;
+    selectedFileIds?: string[] | null;
   }) =>
     invoke<DownloadTask>("download_cloud_file", {
       itemId: params.itemId,
@@ -239,6 +240,7 @@ export const api = {
       accountId: params.accountId ?? null,
       saveDir: params.saveDir ?? null,
       fetchSubtitles: params.fetchSubtitles ?? null,
+      selectedFileIds: params.selectedFileIds ?? null,
     }),
 
   // Local Multi-Connection Downloader

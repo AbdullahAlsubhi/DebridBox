@@ -412,9 +412,10 @@ pub async fn download_cloud_file(
     account_id: Option<String>,
     save_dir: Option<String>,
     fetch_subtitles: Option<bool>,
+    selected_file_ids: Option<Vec<String>>,
 ) -> CmdResult<DownloadTask> {
     engine
-        .download_cloud_file_with_subs(
+        .download_cloud_file_with_options(
             &item_id,
             file_id.as_deref(),
             file_name,
@@ -423,6 +424,7 @@ pub async fn download_cloud_file(
             account_id.as_deref(),
             save_dir,
             fetch_subtitles,
+            selected_file_ids,
         )
         .await
         .map_err(err_str)

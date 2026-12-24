@@ -225,6 +225,39 @@ export function FilePickerModal({
     }
   };
 
+  const handleDownloadSelectedAsZip = async () => {
+    const chosen = current.files.filter((f) => selectedIds.has(f.id));
+    if (chosen.length === 0) return;
+    const targetDir = saveDir.trim() || defaultDir;
+    const baseName = (subfolderName || current.name).trim();
+    const zipName = /\.zip$/i.test(baseName) ? baseName : `${baseName}.zip`;
+    setBusyId("__batch_zip__");
+    try {
+      await api.downloadCloudFile({
+        itemId: current.id,
+        fileId: chosen.length === 1 ? chosen[0].id : null,
+        fileName: chosen.length === 1 ? chosen[0].short_name : zipName,
+        kind: current.kind,
+        zip: chosen.length > 1,
+        selectedFileIds: chosen.length > 1 ? chosen.map((f) => f.id) : null,
+        accountId: current.account_id,
+        saveDir: targetDir,
+      });
+      onSaveDirUsed(targetDir);
+      onNotify(
+        "success",
+        t("toast.zipDownloadStarted"),
+        chosen.length === 1 ? chosen[0].short_name : zipName
+      );
+      onDownloadsStarted(1);
+      onClose();
+    } catch (e) {
+      onNotify("error", t("toast.zipDownloadFailed"), String(e));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleDownloadZip = async () => {
     const targetDir = saveDir.trim() || defaultDir;
     setBusyId("__zip__");
@@ -384,9 +417,13 @@ export function FilePickerModal({
             className="flex-1 min-w-[180px] rounded-lg border border-white/[0.08] bg-[#141a27] px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
           />
 
-          {(current.provider === "tor_box" || current.provider === "premiumize") && (
+          {(current.files.length > 1 ||
+            current.provider === "tor_box" ||
+            current.provider === "premiumize") && (
             <div className="flex items-center gap-1.5">
-              {onInspectZip && current.files.length > 0 && (
+              {onInspectZip &&
+                current.files.length > 0 &&
+                (current.provider === "tor_box" || current.provider === "premiumize") && (
                 <button
                   type="button"
                   onClick={() =>
@@ -636,13 +673,29 @@ export function FilePickerModal({
                 </>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={onClose}
                 className="rounded-lg border border-white/[0.08] px-3.5 py-2 text-xs font-medium text-slate-300 hover:bg-white/[0.05] cursor-pointer"
               >
                 {t("common.close")}
               </button>
+              {selectedIds.size >= 2 && (
+                <button
+                  type="button"
+                  onClick={handleDownloadSelectedAsZip}
+                  disabled={busyId !== null}
+                  title={t("filePicker.downloadSelectedZipTitle")}
+                  className="inline-flex items-center gap-2 rounded-lg border border-[#E78A4E]/50 bg-[#E78A4E]/15 hover:bg-[#E78A4E]/25 px-3.5 py-2 text-xs font-semibold text-[#EAE0CC] disabled:opacity-50 cursor-pointer"
+                >
+                  {busyId === "__batch_zip__" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E78A4E]" />
+                  ) : (
+                    <FileArchive className="h-3.5 w-3.5 text-[#E78A4E]" />
+                  )}
+                  <span>{t("filePicker.downloadSelectedZip", { count: selectedIds.size })}</span>
+                </button>
+              )}
               <button
                 onClick={handleDownloadSelected}
                 disabled={selectedIds.size === 0 || busyId !== null}

@@ -892,6 +892,7 @@ impl AppEngine {
                                 file_id: Some(file.id.clone()),
                                 kind: item.kind,
                                 zip: false,
+                                selected_file_ids: None,
                             }),
                             fetch_subtitles,
                         )
@@ -938,8 +939,8 @@ impl AppEngine {
         account_id: Option<&str>,
         save_dir: Option<String>,
     ) -> Result<DownloadTask> {
-        self.download_cloud_file_with_subs(
-            item_id, file_id, file_name, kind, zip, account_id, save_dir, None,
+        self.download_cloud_file_with_options(
+            item_id, file_id, file_name, kind, zip, account_id, save_dir, None, None,
         )
         .await
     }
@@ -956,6 +957,33 @@ impl AppEngine {
         save_dir: Option<String>,
         fetch_subtitles: Option<bool>,
     ) -> Result<DownloadTask> {
+        self.download_cloud_file_with_options(
+            item_id,
+            file_id,
+            file_name,
+            kind,
+            zip,
+            account_id,
+            save_dir,
+            fetch_subtitles,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_cloud_file_with_options(
+        &self,
+        item_id: &str,
+        file_id: Option<&str>,
+        file_name: Option<String>,
+        kind: CloudItemKind,
+        zip: bool,
+        account_id: Option<&str>,
+        save_dir: Option<String>,
+        fetch_subtitles: Option<bool>,
+        selected_file_ids: Option<Vec<String>>,
+    ) -> Result<DownloadTask> {
         let (account, provider) = self.resolve_provider(account_id)?;
         if let Some(ref d) = save_dir {
             let _ = self.remember_save_dir(d).await;
@@ -963,12 +991,14 @@ impl AppEngine {
         let mut effective_file_id = file_id.map(|s| s.to_string());
         let mut effective_zip = zip;
         let mut effective_name = file_name;
+        let mut effective_selected_ids = selected_file_ids.filter(|v| !v.is_empty());
+        let mut can_local_zip_stage = false;
 
-        // Avoid falling back to a non-resumable TorBox `zip_link=true` stream when the cloud item
-        // actually has a single static file (or a single `.zip` file already!).
+        // Inspect cloud item files when downloading whole item / ZIP so single-file items
+        // download directly and multi-file ZIPs use our provider-agnostic resumable ZIP64 engine.
         if effective_file_id.is_none() {
             if let Ok(details) = provider.get_item_details(&account.id, item_id, kind).await {
-                if details.files.len() == 1 {
+                if effective_selected_ids.is_none() && details.files.len() == 1 {
                     let only = &details.files[0];
                     if !effective_zip || only.short_name.to_ascii_lowercase().ends_with(".zip") {
                         effective_file_id = Some(only.id.clone());
@@ -978,12 +1008,45 @@ impl AppEngine {
                         }
                     }
                 }
+                if effective_zip && !details.files.is_empty() {
+                    if let Some(ref ids) = effective_selected_ids {
+                        if ids.len() == 1 {
+                            if let Some(only) = details.files.iter().find(|f| f.id == ids[0]) {
+                                effective_file_id = Some(only.id.clone());
+                                effective_zip = false;
+                                effective_selected_ids = None;
+                                if effective_name.is_none() {
+                                    effective_name = Some(only.short_name.clone());
+                                }
+                            }
+                        }
+                    }
+                    if effective_zip {
+                        can_local_zip_stage = true;
+                        if effective_name.is_none() {
+                            let base = details.name.trim();
+                            let zip_name = if base.to_ascii_lowercase().ends_with(".zip") {
+                                base.to_string()
+                            } else {
+                                format!("{base}.zip")
+                            };
+                            effective_name = Some(zip_name);
+                        }
+                    }
+                }
             }
         }
 
-        let direct_url = provider
-            .get_download_link(item_id, effective_file_id.as_deref(), kind, effective_zip)
-            .await?;
+        let direct_url = if effective_zip && can_local_zip_stage {
+            // Skip non-resumable or unsupported server-side `zip_link` calls: STEP 0 in
+            // DownloadManager fetches each member file's HTTP-Range direct link and packs
+            // them locally into a ZIP64 archive with byte-exact pause/resume.
+            format!("cloud-zip://{}/{}", account.id, item_id)
+        } else {
+            provider
+                .get_download_link(item_id, effective_file_id.as_deref(), kind, effective_zip)
+                .await?
+        };
         self.downloads
             .enqueue_with_options(
                 direct_url,
@@ -997,6 +1060,7 @@ impl AppEngine {
                     file_id: effective_file_id,
                     kind,
                     zip: effective_zip,
+                    selected_file_ids: effective_selected_ids,
                 }),
                 fetch_subtitles,
             )

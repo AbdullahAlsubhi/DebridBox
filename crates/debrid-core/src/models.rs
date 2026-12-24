@@ -347,6 +347,8 @@ pub struct CloudDownloadSource {
     pub file_id: Option<String>,
     pub kind: CloudItemKind,
     pub zip: bool,
+    #[serde(default)]
+    pub selected_file_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

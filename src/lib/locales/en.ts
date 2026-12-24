@@ -819,6 +819,18 @@ export const EN = {
   "downloads.moveUpTitle": "Move up in queue",
   "downloads.moveDownTitle": "Move down in queue",
   "toast.reorderFailed": "Could not reorder queue",
+  "downloads.dropToPause": "Drop here to pause",
+  "downloads.selectForBulk": "Select for bulk action",
+  "downloads.selectedSummary": "{items} selected ({size})",
+  "downloads.removeSelectedList": "Remove from list ({count})",
+  "downloads.deleteSelectedDisk": "Delete files ({count})",
+  "downloads.confirmDeleteDisk": "Confirm delete ({count})",
+  "toast.removedListCount": "Removed {items} from list",
+  "toast.deletedFilesCount": "Deleted {items} from disk",
+  "bulk.separateZips": "Separate ZIPs ({count})",
+  "bulk.separateZipsTitle": "Download each selected item as its own resumable ZIP so multi-file packs don't flood Downloads",
+  "filePicker.downloadSelectedZip": "As 1 ZIP ({count})",
+  "filePicker.downloadSelectedZipTitle": "Pack the selected files into a single resumable ZIP download",
 } as const;
 
 export type TranslationKey = keyof typeof EN;

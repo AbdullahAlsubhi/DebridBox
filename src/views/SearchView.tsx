@@ -11,6 +11,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileArchive,
   Filter,
   Languages,
   Loader2,
@@ -429,7 +430,7 @@ export const SearchView = memo(function SearchView({
   const [busyHash, setBusyHash] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkProgress, setBulkProgress] = useState<{
-    mode: "download" | "cloud";
+    mode: "download" | "zip" | "cloud";
     done: number;
     total: number;
   } | null>(null);
@@ -783,7 +784,7 @@ export const SearchView = memo(function SearchView({
     }
   };
 
-  const handleBulkDownloadSelected = async () => {
+  const handleBulkDownloadSelected = async (asSeparateZips = false) => {
     if (selectedResults.length === 0 || bulkProgress) return;
     if (!activeAccount) {
       onNotify("info", t("toast.connectFirst"), t("toast.connectFirstDetail"));
@@ -798,7 +799,8 @@ export const SearchView = memo(function SearchView({
     const choice = await requestSaveDir(batchLabel, selectedBytes);
     if (choice === null) return;
 
-    setBulkProgress({ mode: "download", done: 0, total: selectedResults.length });
+    const mode = asSeparateZips ? "zip" : "download";
+    setBulkProgress({ mode, done: 0, total: selectedResults.length });
     let startedDownloads = 0;
     let addedToCloudOnly = 0;
     let failed = 0;
@@ -820,22 +822,39 @@ export const SearchView = memo(function SearchView({
             (f) => !isTorrentJunkFile(f.short_name, f.size) && !isTorrentJunkFile(f.name, f.size)
           );
           const filesToQueue = realFiles.length > 0 ? realFiles : outcome.item.files;
-          const targetDir =
-            createPackSubfolder && filesToQueue.length >= 2
-              ? joinFolderPath(choice.dir, sanitizeFolderName(outcome.item.name))
-              : choice.dir;
-          for (const f of filesToQueue) {
+          if (asSeparateZips && filesToQueue.length >= 2) {
+            const zipBase = (outcome.item.name || item.title).trim();
+            const zipName = /\.zip$/i.test(zipBase) ? zipBase : `${zipBase}.zip`;
             await api.downloadCloudFile({
               itemId: outcome.item.id,
-              fileId: f.id,
-              fileName: f.short_name,
+              fileId: null,
+              fileName: zipName,
               kind: outcome.item.kind,
-              zip: false,
+              zip: true,
+              selectedFileIds: filesToQueue.map((f) => f.id),
               accountId: outcome.item.account_id,
-              saveDir: targetDir,
+              saveDir: choice.dir,
               fetchSubtitles: choice.fetchSubtitles,
             });
             startedDownloads++;
+          } else {
+            const targetDir =
+              createPackSubfolder && filesToQueue.length >= 2
+                ? joinFolderPath(choice.dir, sanitizeFolderName(outcome.item.name))
+                : choice.dir;
+            for (const f of filesToQueue) {
+              await api.downloadCloudFile({
+                itemId: outcome.item.id,
+                fileId: f.id,
+                fileName: f.short_name,
+                kind: outcome.item.kind,
+                zip: false,
+                accountId: outcome.item.account_id,
+                saveDir: targetDir,
+                fetchSubtitles: choice.fetchSubtitles,
+              });
+              startedDownloads++;
+            }
           }
         } else {
           addedToCloudOnly++;
@@ -843,7 +862,7 @@ export const SearchView = memo(function SearchView({
       } catch {
         failed++;
       }
-      setBulkProgress({ mode: "download", done: idx + 1, total: selectedResults.length });
+      setBulkProgress({ mode, done: idx + 1, total: selectedResults.length });
     }
 
     setBulkProgress(null);
@@ -1461,7 +1480,7 @@ export const SearchView = memo(function SearchView({
               </button>
               <button
                 type="button"
-                onClick={handleBulkDownloadSelected}
+                onClick={() => handleBulkDownloadSelected(false)}
                 disabled={bulkProgress !== null}
                 className="db-press inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
               >
@@ -1474,6 +1493,24 @@ export const SearchView = memo(function SearchView({
                   {bulkProgress?.mode === "download"
                     ? t("cloud.queueing", { done: bulkProgress.done, total: bulkProgress.total })
                     : t("search.downloadSelected", { count: selectedResults.length })}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleBulkDownloadSelected(true)}
+                disabled={bulkProgress !== null}
+                title={t("bulk.separateZipsTitle")}
+                className="db-press inline-flex items-center gap-1.5 rounded-lg border border-[#E78A4E]/50 bg-[#E78A4E]/15 hover:bg-[#E78A4E]/25 px-3 py-1 text-xs font-semibold text-[#EAE0CC] cursor-pointer disabled:opacity-50"
+              >
+                {bulkProgress?.mode === "zip" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E78A4E]" />
+                ) : (
+                  <FileArchive className="h-3.5 w-3.5 text-[#E78A4E]" />
+                )}
+                <span>
+                  {bulkProgress?.mode === "zip"
+                    ? t("cloud.queueing", { done: bulkProgress.done, total: bulkProgress.total })
+                    : t("bulk.separateZips", { count: selectedResults.length })}
                 </span>
               </button>
             </div>

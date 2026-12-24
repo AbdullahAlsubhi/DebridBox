@@ -151,9 +151,11 @@ export const CloudView = memo(function CloudView({
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
-  const [bulkDownloading, setBulkDownloading] = useState<{ done: number; total: number } | null>(
-    null
-  );
+  const [bulkDownloading, setBulkDownloading] = useState<{
+    mode: "files" | "zip";
+    done: number;
+    total: number;
+  } | null>(null);
   const [visibleCount, setVisibleCount] = useState(CLOUD_PAGE_SIZE);
 
   const itemKey = (i: CloudItem) => `${i.kind}:${i.id}`;
@@ -271,7 +273,7 @@ export const CloudView = memo(function CloudView({
     }
   };
 
-  const handleBulkDownload = async () => {
+  const handleBulkDownload = async (asSeparateZips: boolean) => {
     if (readySelectedItems.length === 0 || bulkDownloading) return;
     const batchLabel =
       readySelectedItems.length === 1
@@ -280,8 +282,9 @@ export const CloudView = memo(function CloudView({
     const choice = await requestSaveDir(batchLabel, readySelectedBytes);
     if (choice === null) return;
 
+    const mode = asSeparateZips ? "zip" : "files";
     setConfirmBulkDelete(false);
-    setBulkDownloading({ done: 0, total: readySelectedItems.length });
+    setBulkDownloading({ mode, done: 0, total: readySelectedItems.length });
     let queuedFiles = 0;
     let failedItems = 0;
 
@@ -298,12 +301,14 @@ export const CloudView = memo(function CloudView({
           (f) => !isTorrentJunkFile(f.short_name, f.size) && !isTorrentJunkFile(f.name, f.size)
         );
         const effectiveFiles = realFiles.length > 0 ? realFiles : resolvedItem.files;
+        const zipBase = resolvedItem.name.trim();
+        const zipName = /\.zip$/i.test(zipBase) ? zipBase : `${zipBase}.zip`;
 
         if (effectiveFiles.length === 0) {
           await api.downloadCloudFile({
             itemId: resolvedItem.id,
             fileId: null,
-            fileName: `${resolvedItem.name}.zip`,
+            fileName: zipName,
             kind: resolvedItem.kind,
             zip: true,
             accountId: resolvedItem.account_id,
@@ -319,6 +324,20 @@ export const CloudView = memo(function CloudView({
             fileName: f.short_name,
             kind: resolvedItem.kind,
             zip: false,
+            accountId: resolvedItem.account_id,
+            saveDir: choice.dir,
+            fetchSubtitles: choice.fetchSubtitles,
+          });
+          queuedFiles++;
+        } else if (asSeparateZips) {
+          // One resumable ZIP per selected cloud item so multi-file packs don't flood Downloads
+          await api.downloadCloudFile({
+            itemId: resolvedItem.id,
+            fileId: null,
+            fileName: zipName,
+            kind: resolvedItem.kind,
+            zip: true,
+            selectedFileIds: effectiveFiles.map((f) => f.id),
             accountId: resolvedItem.account_id,
             saveDir: choice.dir,
             fetchSubtitles: choice.fetchSubtitles,
@@ -345,7 +364,7 @@ export const CloudView = memo(function CloudView({
       } catch {
         failedItems++;
       }
-      setBulkDownloading({ done: idx + 1, total: readySelectedItems.length });
+      setBulkDownloading({ mode, done: idx + 1, total: readySelectedItems.length });
     }
 
     setBulkDownloading(null);
@@ -626,26 +645,49 @@ export const CloudView = memo(function CloudView({
                 <span>{t("common.clear")}</span>
               </button>
               {readySelectedItems.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleBulkDownload}
-                  disabled={bulkDeleting || bulkDownloading !== null}
-                  className="db-press inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
-                >
-                  {bulkDownloading ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Download className="h-3.5 w-3.5" />
-                  )}
-                  <span>
-                    {bulkDownloading
-                      ? t("cloud.queueing", {
-                          done: bulkDownloading.done,
-                          total: bulkDownloading.total,
-                        })
-                      : t("cloud.downloadSelected", { count: readySelectedItems.length })}
-                  </span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleBulkDownload(false)}
+                    disabled={bulkDeleting || bulkDownloading !== null}
+                    className="db-press inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                  >
+                    {bulkDownloading?.mode === "files" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {bulkDownloading?.mode === "files"
+                        ? t("cloud.queueing", {
+                            done: bulkDownloading.done,
+                            total: bulkDownloading.total,
+                          })
+                        : t("cloud.downloadSelected", { count: readySelectedItems.length })}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleBulkDownload(true)}
+                    disabled={bulkDeleting || bulkDownloading !== null}
+                    title={t("bulk.separateZipsTitle")}
+                    className="db-press inline-flex items-center gap-1.5 rounded-lg border border-[#E78A4E]/50 bg-[#E78A4E]/15 hover:bg-[#E78A4E]/25 px-3 py-1 text-xs font-semibold text-[#EAE0CC] cursor-pointer disabled:opacity-50"
+                  >
+                    {bulkDownloading?.mode === "zip" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E78A4E]" />
+                    ) : (
+                      <FileArchive className="h-3.5 w-3.5 text-[#E78A4E]" />
+                    )}
+                    <span>
+                      {bulkDownloading?.mode === "zip"
+                        ? t("cloud.queueing", {
+                            done: bulkDownloading.done,
+                            total: bulkDownloading.total,
+                          })
+                        : t("bulk.separateZips", { count: readySelectedItems.length })}
+                    </span>
+                  </button>
+                </>
               )}
               <button
                 type="button"

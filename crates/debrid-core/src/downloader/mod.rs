@@ -543,7 +543,12 @@ impl DownloadManager {
         auto_subtitles_override: Option<bool>,
     ) -> Result<DownloadTask> {
         let trimmed_url = url.trim().to_string();
-        if !trimmed_url.starts_with("http://") && !trimmed_url.starts_with("https://") {
+        let is_cloud_zip =
+            trimmed_url.starts_with("cloud-zip://") && cloud_source.as_ref().is_some_and(|s| s.zip);
+        if !is_cloud_zip
+            && !trimmed_url.starts_with("http://")
+            && !trimmed_url.starts_with("https://")
+        {
             return Err(DebridError::InvalidInput(
                 "Download URL must start with http:// or https://".into(),
             ));
@@ -580,7 +585,11 @@ impl DownloadManager {
                 .saturating_add(1)
         };
 
-        let remote_host = crate::diagnostics::url_host_only(&trimmed_url);
+        let remote_host = if is_cloud_zip {
+            None
+        } else {
+            crate::diagnostics::url_host_only(&trimmed_url)
+        };
         let task = DownloadTask {
             id: Uuid::new_v4().to_string(),
             name: final_name,
@@ -1467,7 +1476,7 @@ impl DownloadManager {
         }
 
         // =========================================================================
-        // STEP 0: RESUMABLE CLOUD ZIP ASSEMBLY (if already staged OR TorBox zip=true)
+        // STEP 0: RESUMABLE CLOUD ZIP ASSEMBLY (all providers, full or selected files!)
         // =========================================================================
         if load_zip_stage_manifest(&stage_dir).is_some() {
             return self
@@ -1475,7 +1484,6 @@ impl DownloadManager {
                 .await;
         }
         if task.cloud_source.as_ref().is_some_and(|s| s.zip)
-            && task.source_provider == Some(DebridProviderKind::TorBox)
             && self.get_cloud_item_fetcher().is_some()
             && self.inner.link_refresher.is_some()
         {
@@ -1493,6 +1501,10 @@ impl DownloadManager {
                         stop_rx,
                     )
                     .await;
+            } else if task.url.starts_with("cloud-zip://") {
+                return Err(DebridError::Other(
+                    "Could not fetch cloud item file list for resumable ZIP download".into(),
+                ));
             }
         }
 
@@ -2197,9 +2209,26 @@ impl DownloadManager {
         if item.files.is_empty() {
             return false;
         }
+        let chosen_files: Vec<crate::models::CloudFile> = match src.selected_file_ids.as_ref() {
+            Some(ids) if !ids.is_empty() => {
+                let wanted: HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
+                let picked: Vec<_> = item
+                    .files
+                    .iter()
+                    .filter(|f| wanted.contains(f.id.as_str()))
+                    .cloned()
+                    .collect();
+                if picked.is_empty() {
+                    item.files.clone()
+                } else {
+                    picked
+                }
+            }
+            _ => item.files.clone(),
+        };
         let mut used_paths: HashSet<String> = HashSet::new();
-        let mut entries = Vec::with_capacity(item.files.len());
-        for (idx, f) in item.files.iter().enumerate() {
+        let mut entries = Vec::with_capacity(chosen_files.len());
+        for (idx, f) in chosen_files.iter().enumerate() {
             let rel_raw = if f.name.trim().is_empty() {
                 f.short_name.as_str()
             } else {
@@ -2359,6 +2388,7 @@ impl DownloadManager {
                 file_id: Some(entry.file_id.clone()),
                 kind: cloud_src.kind,
                 zip: false,
+                selected_file_ids: None,
             };
 
             // Check if this member already has a valid crash-safe `.debridmeta.json` + `.debridpart`
@@ -4710,6 +4740,7 @@ mod tests {
                     file_id: None,
                     kind: CloudItemKind::Torrent,
                     zip: true,
+                    selected_file_ids: None,
                 }),
             )
             .await
@@ -4933,5 +4964,143 @@ mod tests {
 
         assert_eq!(std::fs::read(&t1.file_path).unwrap(), p1);
         assert_eq!(std::fs::read(&t2.file_path).unwrap(), p2);
+    }
+
+    #[tokio::test]
+    async fn test_cloud_zip_selected_files_subset_all_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&dir.path().join("test.db")).unwrap());
+        let mut settings = AppSettings::default();
+        settings.download_dir = dir.path().join("dl").to_string_lossy().to_string();
+        settings.connections_per_download = 2;
+        settings.max_concurrent_downloads = 1;
+
+        let f1: Vec<u8> = b"episode-01-payload-data-0123456789".repeat(2048);
+        let f2: Vec<u8> = b"unselected-junk-file".repeat(512);
+        let f3: Vec<u8> = b"episode-03-payload-data-abcdefghij".repeat(2048);
+
+        let mut map = HashMap::new();
+        map.insert("/ep1.mkv".to_string(), f1.clone());
+        map.insert("/junk.txt".to_string(), f2.clone());
+        map.insert("/ep3.mkv".to_string(), f3.clone());
+        let base = spawn_range_server(
+            Arc::new(map),
+            Arc::new(HashSet::new()),
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await;
+
+        let b_ref = base.clone();
+        let refresher: LinkRefresher = Arc::new(move |src: CloudDownloadSource| {
+            let b = b_ref.clone();
+            Box::pin(async move {
+                match src.file_id.as_deref() {
+                    Some("f1") => Ok(format!("{b}/ep1.mkv")),
+                    Some("f2") => Ok(format!("{b}/junk.txt")),
+                    Some("f3") => Ok(format!("{b}/ep3.mkv")),
+                    _ => Err(DebridError::NotFound("no file".into())),
+                }
+            })
+        });
+
+        let mgr = DownloadManager::new(storage, settings, Client::new(), Some(refresher)).unwrap();
+        let (l1, l2, l3) = (f1.len() as u64, f2.len() as u64, f3.len() as u64);
+        let fetcher: CloudItemFetcher = Arc::new(move |acc_id, item_id, kind| {
+            Box::pin(async move {
+                Ok(CloudItem {
+                    id: item_id,
+                    provider: DebridProviderKind::RealDebrid,
+                    account_id: acc_id,
+                    kind,
+                    name: "SeasonPack".into(),
+                    hash: None,
+                    size: l1 + l2 + l3,
+                    progress: 100.0,
+                    status: CloudItemStatus::Ready,
+                    raw_status: "downloaded".into(),
+                    download_speed: 0,
+                    upload_speed: 0,
+                    seeds: 0,
+                    peers: 0,
+                    cached: true,
+                    download_ready: true,
+                    created_at: None,
+                    files: vec![
+                        CloudFile {
+                            id: "f1".into(),
+                            name: "SeasonPack/ep1.mkv".into(),
+                            short_name: "ep1.mkv".into(),
+                            size: l1,
+                            direct_link: None,
+                        },
+                        CloudFile {
+                            id: "f2".into(),
+                            name: "SeasonPack/junk.txt".into(),
+                            short_name: "junk.txt".into(),
+                            size: l2,
+                            direct_link: None,
+                        },
+                        CloudFile {
+                            id: "f3".into(),
+                            name: "SeasonPack/ep3.mkv".into(),
+                            short_name: "ep3.mkv".into(),
+                            size: l3,
+                            direct_link: None,
+                        },
+                    ],
+                })
+            })
+        });
+        mgr.set_cloud_item_fetcher(fetcher);
+
+        // Enqueue via `cloud-zip://` on Real-Debrid selecting ONLY f1 and f3!
+        let task = mgr
+            .enqueue(
+                "cloud-zip://acc_rd/rd_item_9".into(),
+                Some("SeasonPack.zip".into()),
+                None,
+                Some(DebridProviderKind::RealDebrid),
+                Some(2),
+                Some(CloudDownloadSource {
+                    account_id: "acc_rd".into(),
+                    item_id: "rd_item_9".into(),
+                    file_id: None,
+                    kind: CloudItemKind::Torrent,
+                    zip: true,
+                    selected_file_ids: Some(vec!["f1".into(), "f3".into()]),
+                }),
+            )
+            .await
+            .unwrap();
+
+        loop {
+            let snap = mgr.snapshot().await;
+            let cur = snap.tasks.iter().find(|t| t.id == task.id).unwrap();
+            if cur.status == DownloadStatus::Completed {
+                break;
+            }
+            assert_ne!(cur.status, DownloadStatus::Failed, "err: {:?}", cur.error);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+
+        let zf = File::open(&task.file_path).unwrap();
+        let mut archive = zip::ZipArchive::new(zf).unwrap();
+        assert_eq!(archive.len(), 2, "Only the 2 selected files should be packed");
+        let mut names = Vec::new();
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).unwrap();
+            names.push(entry.name().to_string());
+            let mut buf = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut buf).unwrap();
+            if entry.name().ends_with("ep1.mkv") {
+                assert_eq!(buf, f1);
+            } else if entry.name().ends_with("ep3.mkv") {
+                assert_eq!(buf, f3);
+            } else {
+                panic!("Unexpected entry in ZIP: {}", entry.name());
+            }
+        }
+        assert!(names.iter().any(|n| n.ends_with("ep1.mkv")));
+        assert!(names.iter().any(|n| n.ends_with("ep3.mkv")));
     }
 }
