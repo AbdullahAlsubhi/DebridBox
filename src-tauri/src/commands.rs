@@ -5,8 +5,8 @@ use std::path::Path;
 use base64::Engine as _;
 use debrid_core::models::{
     AccountView, AddTorrentResult, AppSettings, ChecksumResult, CloudItem, CloudItemKind,
-    CustomIndexer, DebridProviderKind, DiskSpaceInfo, DownloadEvent, DownloadTask,
-    DownloadsSnapshot, ExistingSubtitleInfo, HatchZipStatus, IndexerHealthStatus,
+    CustomIndexer, DebridProviderKind, DiskSpaceInfo, DownloadEvent, DownloadPriority,
+    DownloadTask, DownloadsSnapshot, ExistingSubtitleInfo, HatchZipStatus, IndexerHealthStatus,
     LocalTorznabCandidate, PluginUpdateReport, PythonRuntimeStatus, QbitImportCandidate,
     RemoteZipEntry, RemoteZipListing, SearchCategory, SearchEngineDescriptor, SearchPluginInfo,
     SearchResponse, SettingsImportSummary, SubtitleFetchReport, TorrentAction, UpdateCheckResult,
@@ -473,6 +473,30 @@ pub async fn resume_all_downloads(engine: State<'_, AppEngine>) -> CmdResult<usi
 #[tauri::command]
 pub async fn move_download_to_top(engine: State<'_, AppEngine>, id: String) -> CmdResult<()> {
     engine.move_download_to_top(&id).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn set_download_priority(
+    engine: State<'_, AppEngine>,
+    id: String,
+    priority: DownloadPriority,
+) -> CmdResult<()> {
+    engine
+        .set_download_priority(&id, priority)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn reorder_downloads(
+    engine: State<'_, AppEngine>,
+    ordered_ids: Vec<String>,
+    activate_ids: Option<Vec<String>>,
+) -> CmdResult<()> {
+    engine
+        .reorder_downloads(ordered_ids, activate_ids.unwrap_or_default())
+        .await
+        .map_err(err_str)
 }
 
 #[tauri::command]

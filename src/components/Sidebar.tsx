@@ -5,6 +5,7 @@ import {
   Cloud,
   Download,
   Home,
+  PanelLeftClose,
   Plus,
   Search,
   Settings,
@@ -37,6 +38,8 @@ interface SidebarProps {
   watchNewCount?: number;
   speedUnit: SpeedUnit;
   updateAvailable?: boolean;
+  hidden?: boolean;
+  onToggleHidden?: () => void;
 }
 
 const DESKTOP_NAV_ITEMS: {
@@ -78,6 +81,8 @@ export const Sidebar = memo(function Sidebar({
   watchNewCount = 0,
   speedUnit,
   updateAvailable = false,
+  hidden = false,
+  onToggleHidden,
 }: SidebarProps) {
   const { t } = useI18n();
   const activeAccount = accounts.find((a) => a.is_active) ?? accounts[0] ?? null;
@@ -108,8 +113,9 @@ export const Sidebar = memo(function Sidebar({
   return (
     <>
       {/* Desktop Sidebar — Matte Graphite / Warm Sand / Warm Copper */}
+      {!hidden && (
       <aside className="hidden md:flex md:w-60 shrink-0 flex-col border-e border-[#D4BE98]/12 bg-[#151518] select-none">
-        {/* Compact Brand Header */}
+        {/* Compact Brand Header + Hide Sidebar Button */}
         <div className="flex items-center gap-2.5 px-3.5 pt-3.5 pb-1">
           <BrandMark size={24} />
           <span
@@ -118,6 +124,17 @@ export const Sidebar = memo(function Sidebar({
           >
             DebridRelay
           </span>
+          {onToggleHidden && (
+            <button
+              type="button"
+              onClick={onToggleHidden}
+              title={t("sidebar.hideTitle")}
+              aria-label={t("sidebar.hide")}
+              className="db-press ms-auto inline-flex h-7 w-7 items-center justify-center rounded-lg text-[#99896E] hover:text-[#EAE0CC] hover:bg-[#D4BE98]/[0.08] transition-colors cursor-pointer shrink-0"
+            >
+              <PanelLeftClose className="h-4 w-4 rtl:scale-x-[-1]" />
+            </button>
+          )}
         </div>
 
         {/* Quick Add CTA */}
@@ -311,6 +328,7 @@ export const Sidebar = memo(function Sidebar({
           )}
         </div>
       </aside>
+      )}
 
       {/* Mobile / Compact Bottom Navigation Bar */}
       <nav

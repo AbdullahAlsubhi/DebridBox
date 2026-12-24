@@ -219,13 +219,15 @@ jobs:
           - **Android:** `*_android_arm64-v8a.apk` (Android 7.0+ / arm64-v8a)
           - **Verification:** `SHA256SUMS.txt`
 
-          ### Highlights
-          - **Android Search Plugins + Check for Updates (Bundled Python 3.13):** Android now bundles Python 3.13 + `certifi` via Chaquopy so you can tap **Search plugins... → Check for updates** or install any `.py` plugin URL from `plugins.qbittorrent.org` directly on your phone — no PC or Jackett required
-          - **Instant Animated Boot Splash:** Inline startup logo appears immediately with zero blank screen on launch
-          - **12 Built-In Dark Themes:** Matte Graphite (default) plus True OLED Black, Catppuccin, Dracula, Everforest, Gruvbox Material, Monokai, Nord, One Dark Pro, Tokyo Night, Solarized Dark, and Vesper
-          - **Direct API Key Links:** One-click links to TorBox, Real-Debrid, AllDebrid, Premiumize, and SubDL API key pages right inside Settings
-          - **Seamless In-App Updates (No Uninstall Required):** Automatic update banner with 1-click silent in-place Windows upgrade (`/S /UPDATE`), atomic Linux AppImage swap, and persistent-signed Android APK updates
-          - **32-Connection Rust Downloader & Subtitles:** Byte-exact pause/resume, automatic link refresh, 8 languages (including full Arabic RTL), and optional FFmpeg audio-VAD subtitle AutoSync
+          ### Highlights in v0.13.0
+          - **Steam-Style Drag-and-Drop Queue:** Drag download cards directly between **Downloading Now**, **Up Next**, and **Paused** sections (or use Up/Down buttons on touch devices) to control exact download order without manual priority labels
+          - **One-by-One Download Mode:** Toggle **One by one** right in the Downloads header to focus full bandwidth on a single file at a time — active extras yield cleanly back to the queue with progress preserved on disk
+          - **Collapsible Desktop Sidebar:** Hide or show the sidebar (`Ctrl+B` or the sidebar header button) for a full-width workspace in both LTR and Arabic RTL
+          - **Sort Downloads by Save Folder:** Group and sort active and completed downloads by destination folder with clickable folder headers
+          - **Multi-Select Bulk Downloads:** Select multiple items with checkmarks across **Search**, **Debrid Cloud**, and multi-line **Quick Add** to queue them in one click
+          - **Accurate Multi-Connection Speed Limiter:** Replaced the per-window throttle with a global GCRA virtual-time pacer so speed limits apply cleanly across all parallel connections (compressed and uncompressed files alike)
+          - **Resumable Cloud ZIP Downloads:** Pause and resume Cloud ZIP archive downloads without restarting from 0% — member files download with multi-connection HTTP Range resume and assemble into a local ZIP64 archive on completion
+          - **Cross-Platform Core:** Native Rust + Tauri v2 with 12 built-in dark themes, 8 languages (including full Arabic RTL), extensible qBittorrent `.py` search plugins + Torznab feeds, optional FFmpeg subtitle AutoSync, and seamless in-app updates
 
           ### Quick Install
           **Windows (PowerShell):**

@@ -1,8 +1,23 @@
-import { useState } from "react";
-import { ClipboardPaste, FileUp, Globe, Link2, Loader2, Magnet, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  CheckSquare,
+  ClipboardPaste,
+  FileUp,
+  Globe,
+  Link2,
+  Loader2,
+  Magnet,
+  Square,
+  X,
+} from "lucide-react";
 import { api } from "../lib/api";
-import { fileToBase64 } from "../lib/format";
-import { useI18n } from "../lib/i18n";
+import {
+  fileToBase64,
+  isTorrentJunkFile,
+  joinFolderPath,
+  sanitizeFolderName,
+} from "../lib/format";
+import { COUNT_FILES, COUNT_ITEMS, formatPlural, useI18n } from "../lib/i18n";
 import type { CloudItem, SaveChoice } from "../types";
 
 interface QuickAddModalProps {
@@ -26,7 +41,7 @@ export function QuickAddModal({
   onDownloadStarted,
   onNotify,
 }: QuickAddModalProps) {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
   const [mode, setMode] = useState<AddMode>("magnet");
   const [input, setInput] = useState("");
   const [customName, setCustomName] = useState("");
@@ -34,6 +49,64 @@ export function QuickAddModal({
   const [onlyIfCached, setOnlyIfCached] = useState(false);
   const [torrentFile, setTorrentFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
+  const [uncheckedLinks, setUncheckedLinks] = useState<Set<number>>(new Set());
+
+  const parsedLinks = useMemo(() => {
+    if (mode === "torrent_file") return [];
+    const rawLines = input
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    // Deduplicate identical pasted lines while preserving order
+    return Array.from(new Set(rawLines));
+  }, [input, mode]);
+
+  const isMultiLink = parsedLinks.length > 1;
+
+  useEffect(() => {
+    setUncheckedLinks(new Set());
+  }, [input, mode]);
+
+  const selectedLinks = useMemo(
+    () => parsedLinks.filter((_, idx) => !uncheckedLinks.has(idx)),
+    [parsedLinks, uncheckedLinks]
+  );
+
+  const toggleLinkIdx = (idx: number) => {
+    setUncheckedLinks((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx);
+      else next.add(idx);
+      return next;
+    });
+  };
+
+  const toggleAllLinks = () => {
+    if (selectedLinks.length === parsedLinks.length) {
+      setUncheckedLinks(new Set(parsedLinks.map((_, i) => i)));
+    } else {
+      setUncheckedLinks(new Set());
+    }
+  };
+
+  const linkShortLabel = (raw: string) => {
+    const dn = /[?&]dn=([^&]+)/i.exec(raw);
+    if (dn) {
+      try {
+        return decodeURIComponent(dn[1].replace(/\+/g, " "));
+      } catch {
+        return dn[1];
+      }
+    }
+    try {
+      const u = new URL(raw);
+      const seg = u.pathname.split("/").filter(Boolean).pop();
+      if (seg) return decodeURIComponent(seg);
+      return u.hostname;
+    } catch {
+      return raw.length > 64 ? `${raw.slice(0, 61)}...` : raw;
+    }
+  };
 
   if (!open) return null;
 
@@ -41,47 +114,119 @@ export function QuickAddModal({
     e.preventDefault();
     setBusy(true);
     try {
+      const targets = isMultiLink ? selectedLinks : parsedLinks;
       if (mode === "magnet") {
-        const val = input.trim();
-        if (!val) throw new Error(t("quickAdd.errMagnet"));
-        const magnet = val.startsWith("magnet:")
-          ? val
-          : `magnet:?xt=urn:btih:${val}`;
+        if (targets.length === 0) throw new Error(t("quickAdd.errMagnet"));
+        const magnets = targets.map((v) =>
+          v.startsWith("magnet:") ? v : `magnet:?xt=urn:btih:${v}`
+        );
 
-        if (autoDownload && !onlyIfCached) {
-          const choice = await requestSaveDir(customName.trim() || "Magnet Download");
-          if (choice === null) return;
-          const outcome = await api.sendAndDownload(
-            magnet,
-            customName.trim() || null,
-            true,
-            choice.dir,
-            choice.fetchSubtitles
-          );
-          onCloudAdded();
-          if (outcome.started_downloads.length > 0) {
-            onNotify(
-              "success",
-              t("toast.instantDownloadStarted"),
-              outcome.started_downloads[0].name
+        if (magnets.length === 1) {
+          const magnet = magnets[0];
+          if (autoDownload && !onlyIfCached) {
+            const choice = await requestSaveDir(customName.trim() || "Magnet Download");
+            if (choice === null) return;
+            const outcome = await api.sendAndDownload(
+              magnet,
+              customName.trim() || null,
+              true,
+              choice.dir,
+              choice.fetchSubtitles
             );
-            onDownloadStarted();
-          } else if (outcome.needs_file_selection && outcome.item) {
-            onNotify("info", t("toast.cachedPickFiles"), t("toast.cachedPickFilesDetail"));
-            onClose();
-            onNeedsFilePick(outcome.item, choice.dir);
-            return;
+            onCloudAdded();
+            if (outcome.started_downloads.length > 0) {
+              onNotify(
+                "success",
+                t("toast.instantDownloadStarted"),
+                outcome.started_downloads[0].name
+              );
+              onDownloadStarted();
+            } else if (outcome.needs_file_selection && outcome.item) {
+              onNotify("info", t("toast.cachedPickFiles"), t("toast.cachedPickFilesDetail"));
+              onClose();
+              onNeedsFilePick(outcome.item, choice.dir);
+              return;
+            } else {
+              onNotify("success", t("toast.sentToCloud"), outcome.added.message);
+            }
           } else {
-            onNotify("success", t("toast.sentToCloud"), outcome.added.message);
+            const res = await api.addMagnet(
+              magnet,
+              onlyIfCached,
+              customName.trim() || null
+            );
+            onCloudAdded();
+            onNotify("success", t("toast.addedToCloud"), res.message);
           }
         } else {
-          const res = await api.addMagnet(
-            magnet,
-            onlyIfCached,
-            customName.trim() || null
-          );
+          let choice: SaveChoice | null = null;
+          if (autoDownload && !onlyIfCached) {
+            choice = await requestSaveDir(formatPlural(lang, magnets.length, COUNT_ITEMS));
+            if (choice === null) return;
+          }
+          let started = 0;
+          let addedCloud = 0;
+          let failed = 0;
+          for (const magnet of magnets) {
+            try {
+              if (autoDownload && !onlyIfCached && choice) {
+                const outcome = await api.sendAndDownload(
+                  magnet,
+                  null,
+                  true,
+                  choice.dir,
+                  choice.fetchSubtitles
+                );
+                if (outcome.started_downloads.length > 0) {
+                  started += outcome.started_downloads.length;
+                } else if (outcome.needs_file_selection && outcome.item) {
+                  const realFiles = outcome.item.files.filter(
+                    (f) =>
+                      !isTorrentJunkFile(f.short_name, f.size) &&
+                      !isTorrentJunkFile(f.name, f.size)
+                  );
+                  const filesToQueue = realFiles.length > 0 ? realFiles : outcome.item.files;
+                  const targetDir =
+                    filesToQueue.length >= 2
+                      ? joinFolderPath(choice.dir, sanitizeFolderName(outcome.item.name))
+                      : choice.dir;
+                  for (const f of filesToQueue) {
+                    await api.downloadCloudFile({
+                      itemId: outcome.item.id,
+                      fileId: f.id,
+                      fileName: f.short_name,
+                      kind: outcome.item.kind,
+                      zip: false,
+                      accountId: outcome.item.account_id,
+                      saveDir: targetDir,
+                      fetchSubtitles: choice.fetchSubtitles,
+                    });
+                    started++;
+                  }
+                } else {
+                  addedCloud++;
+                }
+              } else {
+                await api.addMagnet(magnet, onlyIfCached, null);
+                addedCloud++;
+              }
+            } catch {
+              failed++;
+            }
+          }
           onCloudAdded();
-          onNotify("success", t("toast.addedToCloud"), res.message);
+          if (started > 0) {
+            onNotify(
+              "success",
+              t("filePicker.queued", { files: formatPlural(lang, started, COUNT_FILES) }),
+              failed > 0 ? t("toast.failedCount", { count: failed }) : undefined
+            );
+            onDownloadStarted();
+          } else if (addedCloud > 0) {
+            onNotify("success", t("toast.addedToCloud"), formatPlural(lang, addedCloud, COUNT_ITEMS));
+          } else if (failed > 0) {
+            throw new Error(t("toast.failedCount", { count: failed }));
+          }
         }
       } else if (mode === "torrent_file") {
         if (!torrentFile) throw new Error(t("quickAdd.errTorrent"));
@@ -94,40 +239,90 @@ export function QuickAddModal({
         onCloudAdded();
         onNotify("success", t("toast.torrentUploaded"), res.message);
       } else if (mode === "hoster") {
-        const val = input.trim();
-        if (!val) throw new Error(t("quickAdd.errHoster"));
+        if (targets.length === 0) throw new Error(t("quickAdd.errHoster"));
         let choice: SaveChoice | null = null;
         if (autoDownload) {
-          choice = await requestSaveDir(val.split("/").pop() || "Debrid Link");
+          const label =
+            targets.length === 1
+              ? targets[0].split("/").pop() || "Debrid Link"
+              : formatPlural(lang, targets.length, COUNT_ITEMS);
+          choice = await requestSaveDir(label);
           if (choice === null) return;
         }
-        const outcome = await api.addWebLink(
-          val,
-          autoDownload,
-          choice?.dir ?? null,
-          choice?.fetchSubtitles
-        );
+        let started = 0;
+        let sent = 0;
+        let failed = 0;
+        let firstName = "";
+        for (const val of targets) {
+          try {
+            const outcome = await api.addWebLink(
+              val,
+              autoDownload,
+              choice?.dir ?? null,
+              choice?.fetchSubtitles
+            );
+            if (outcome.started_downloads.length > 0) {
+              if (!firstName) firstName = outcome.started_downloads[0].name;
+              started += outcome.started_downloads.length;
+            } else {
+              sent++;
+            }
+          } catch {
+            failed++;
+          }
+        }
         onCloudAdded();
-        if (outcome.started_downloads.length > 0) {
-          onNotify("success", t("toast.unlockedDownloading"), outcome.started_downloads[0].name);
+        if (started > 0) {
+          onNotify(
+            "success",
+            targets.length === 1
+              ? t("toast.unlockedDownloading")
+              : t("filePicker.queued", { files: formatPlural(lang, started, COUNT_FILES) }),
+            targets.length === 1 ? firstName : failed > 0 ? t("toast.failedCount", { count: failed }) : undefined
+          );
           onDownloadStarted();
-        } else {
-          onNotify("success", t("toast.webLinkSent"), outcome.added.message);
+        } else if (sent > 0) {
+          onNotify("success", t("toast.webLinkSent"), formatPlural(lang, sent, COUNT_ITEMS));
+        } else if (failed > 0) {
+          throw new Error(t("toast.failedCount", { count: failed }));
         }
       } else if (mode === "direct") {
-        const val = input.trim();
-        if (!val) throw new Error(t("quickAdd.errDirect"));
-        const fallbackName = val.split("/").pop()?.split("?")[0] || "Direct Download";
-        const choice = await requestSaveDir(customName.trim() || fallbackName);
+        if (targets.length === 0) throw new Error(t("quickAdd.errDirect"));
+        const label =
+          targets.length === 1
+            ? customName.trim() || targets[0].split("/").pop()?.split("?")[0] || "Direct Download"
+            : formatPlural(lang, targets.length, COUNT_ITEMS);
+        const choice = await requestSaveDir(label);
         if (choice === null) return;
-        const task = await api.enqueueDirectDownload({
-          url: val,
-          name: customName.trim() || null,
-          saveDir: choice.dir,
-          fetchSubtitles: choice.fetchSubtitles,
-        });
-        onNotify("success", t("toast.multiDownloadStarted"), task.name);
-        onDownloadStarted();
+        let started = 0;
+        let failed = 0;
+        let firstName = "";
+        for (const val of targets) {
+          try {
+            const task = await api.enqueueDirectDownload({
+              url: val,
+              name: targets.length === 1 ? customName.trim() || null : null,
+              saveDir: choice.dir,
+              fetchSubtitles: choice.fetchSubtitles,
+            });
+            if (!firstName) firstName = task.name;
+            started++;
+          } catch {
+            failed++;
+          }
+        }
+        if (started > 0) {
+          onNotify(
+            "success",
+            targets.length === 1
+              ? t("toast.multiDownloadStarted")
+              : t("filePicker.queued", { files: formatPlural(lang, started, COUNT_FILES) }),
+            targets.length === 1 ? firstName : failed > 0 ? t("toast.failedCount", { count: failed }) : undefined
+          );
+          onDownloadStarted();
+        } else if (failed > 0) {
+          throw new Error(t("toast.failedCount", { count: failed }));
+        }
       }
 
       setInput("");
@@ -245,7 +440,7 @@ export function QuickAddModal({
                 </button>
               </div>
               <textarea
-                rows={3}
+                rows={isMultiLink ? 4 : 3}
                 dir={input.trim() ? "ltr" : undefined}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
@@ -255,10 +450,61 @@ export function QuickAddModal({
                 autoFocus
                 className="w-full rounded-xl border border-white/[0.1] bg-[#0b0e16] px-3 py-2.5 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none resize-none"
               />
+              <p className="mt-1 text-[10px] text-slate-500">
+                {t("quickAdd.multiLinksHint")}
+              </p>
+
+              {isMultiLink && (
+                <div className="mt-2.5 rounded-xl border border-[#E78A4E]/25 bg-[#0b0e16] overflow-hidden">
+                  <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-white/[0.06] bg-white/[0.02] text-[11px]">
+                    <span className="font-medium text-[#EAE0CC] tabular-nums">
+                      {t("quickAdd.detectedLinks", {
+                        selected: selectedLinks.length,
+                        total: parsedLinks.length,
+                      })}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={toggleAllLinks}
+                      className="text-[11px] font-medium text-[#E78A4E] hover:text-[#F09B63] cursor-pointer"
+                    >
+                      {selectedLinks.length === parsedLinks.length
+                        ? t("common.deselectAll")
+                        : t("common.selectAll")}
+                    </button>
+                  </div>
+                  <div className="max-h-36 overflow-y-auto divide-y divide-white/[0.04]">
+                    {parsedLinks.map((lnk, idx) => {
+                      const checked = !uncheckedLinks.has(idx);
+                      return (
+                        <button
+                          key={`${idx}:${lnk}`}
+                          type="button"
+                          onClick={() => toggleLinkIdx(idx)}
+                          className={`w-full flex items-center gap-2 px-3 py-1.5 text-start text-[11px] transition-colors cursor-pointer ${
+                            checked
+                              ? "text-slate-200 hover:bg-white/[0.04]"
+                              : "text-slate-500 line-through hover:bg-white/[0.03]"
+                          }`}
+                        >
+                          {checked ? (
+                            <CheckSquare className="h-3.5 w-3.5 text-[#E78A4E] shrink-0" />
+                          ) : (
+                            <Square className="h-3.5 w-3.5 text-slate-600 shrink-0" />
+                          )}
+                          <span dir="ltr" className="truncate font-mono" title={lnk}>
+                            {linkShortLabel(lnk)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
-          {(mode === "magnet" || mode === "direct") && (
+          {(mode === "magnet" || mode === "direct") && !isMultiLink && (
             <div>
               <label className="block text-xs font-medium text-slate-400 mb-1">
                 {t("quickAdd.customName")}
@@ -308,12 +554,18 @@ export function QuickAddModal({
             </button>
             <button
               type="submit"
-              disabled={busy}
+              disabled={busy || (isMultiLink && selectedLinks.length === 0)}
               className="db-press inline-flex items-center gap-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
             >
               {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               <span>
-                {mode === "direct" ? t("quickAdd.startDownload") : t("quickAdd.sendToDebrid")}
+                {isMultiLink
+                  ? mode === "direct" || autoDownload
+                    ? t("quickAdd.startSelected", { count: selectedLinks.length })
+                    : t("quickAdd.sendSelected", { count: selectedLinks.length })
+                  : mode === "direct"
+                  ? t("quickAdd.startDownload")
+                  : t("quickAdd.sendToDebrid")}
               </span>
             </button>
           </div>

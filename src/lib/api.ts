@@ -16,6 +16,7 @@ import type {
   DiskSpaceInfo,
   DownloadCompletedEvent,
   DownloadEvent,
+  DownloadPriority,
   DownloadTask,
   DownloadsSnapshot,
   ExistingSubtitleInfo,
@@ -262,6 +263,10 @@ export const api = {
   pauseAllDownloads: () => invoke<number>("pause_all_downloads"),
   resumeAllDownloads: () => invoke<number>("resume_all_downloads"),
   moveDownloadToTop: (id: string) => invoke<void>("move_download_to_top", { id }),
+  setDownloadPriority: (id: string, priority: DownloadPriority) =>
+    invoke<void>("set_download_priority", { id, priority }),
+  reorderDownloads: (orderedIds: string[], activateIds: string[] = []) =>
+    invoke<void>("reorder_downloads", { orderedIds, activateIds }),
   cancelDownload: (id: string) => invoke<void>("cancel_download", { id }),
   removeDownload: (id: string, deleteFile = false) =>
     invoke<void>("remove_download", { id, deleteFile }),

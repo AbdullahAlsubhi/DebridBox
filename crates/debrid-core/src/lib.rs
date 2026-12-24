@@ -21,13 +21,13 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::debrid::{create_provider, DebridProvider};
-use crate::downloader::{DownloadManager, LinkRefresher};
+use crate::downloader::{CloudItemFetcher, DownloadManager, LinkRefresher};
 use crate::error::{DebridError, Result};
 use crate::models::{
     AccountView, AddTorrentOptions, AddTorrentResult, AppSettings, ChecksumResult,
     CloudDownloadSource, CloudFile, CloudItem, CloudItemKind, CustomIndexer, DebridAccount,
-    DebridProviderKind, DiskSpaceInfo, DownloadCompletedEvent, DownloadEvent, DownloadTask,
-    DownloadsSnapshot, ExistingSubtitleInfo, HatchZipStatus, IndexerHealthStatus,
+    DebridProviderKind, DiskSpaceInfo, DownloadCompletedEvent, DownloadEvent, DownloadPriority,
+    DownloadTask, DownloadsSnapshot, ExistingSubtitleInfo, HatchZipStatus, IndexerHealthStatus,
     LocalTorznabCandidate, PluginUpdateReport, PythonRuntimeStatus, QbitImportCandidate,
     RemoteZipEntry, RemoteZipListing, SearchCategory, SearchEngineDescriptor, SearchPluginInfo,
     SearchResponse, SettingsBackupBundle, SettingsImportSummary, SubtitleFetchReport,
@@ -124,6 +124,25 @@ impl AppEngine {
             })
         });
 
+        let fetcher_storage = storage.clone();
+        let fetcher_client = client.clone();
+        let cloud_item_fetcher: CloudItemFetcher = Arc::new(
+            move |account_id: String, item_id: String, kind: CloudItemKind| {
+                let st = fetcher_storage.clone();
+                let cl = fetcher_client.clone();
+                Box::pin(async move {
+                    let acc = st
+                        .get_account(&account_id)?
+                        .or(st.get_active_account()?)
+                        .ok_or_else(|| {
+                            DebridError::NotFound("No Debrid account for cloud item fetch".into())
+                        })?;
+                    let provider = create_provider(cl, &acc);
+                    provider.get_item_details(&acc.id, &item_id, kind).await
+                })
+            },
+        );
+
         let downloads = DownloadManager::new_with_state_dir(
             storage.clone(),
             settings,
@@ -131,6 +150,7 @@ impl AppEngine {
             Some(link_refresher),
             state_dir,
         )?;
+        downloads.set_cloud_item_fetcher(cloud_item_fetcher);
         downloads.set_runs_dir(app_data_dir.join("hatchzip-runs"));
 
         Ok(Self {
@@ -940,22 +960,43 @@ impl AppEngine {
         if let Some(ref d) = save_dir {
             let _ = self.remember_save_dir(d).await;
         }
+        let mut effective_file_id = file_id.map(|s| s.to_string());
+        let mut effective_zip = zip;
+        let mut effective_name = file_name;
+
+        // Avoid falling back to a non-resumable TorBox `zip_link=true` stream when the cloud item
+        // actually has a single static file (or a single `.zip` file already!).
+        if effective_file_id.is_none() {
+            if let Ok(details) = provider.get_item_details(&account.id, item_id, kind).await {
+                if details.files.len() == 1 {
+                    let only = &details.files[0];
+                    if !effective_zip || only.short_name.to_ascii_lowercase().ends_with(".zip") {
+                        effective_file_id = Some(only.id.clone());
+                        effective_zip = false;
+                        if effective_name.is_none() {
+                            effective_name = Some(only.short_name.clone());
+                        }
+                    }
+                }
+            }
+        }
+
         let direct_url = provider
-            .get_download_link(item_id, file_id, kind, zip)
+            .get_download_link(item_id, effective_file_id.as_deref(), kind, effective_zip)
             .await?;
         self.downloads
             .enqueue_with_options(
                 direct_url,
-                file_name,
+                effective_name,
                 save_dir,
                 Some(account.provider),
                 None,
                 Some(CloudDownloadSource {
                     account_id: account.id,
                     item_id: item_id.to_string(),
-                    file_id: file_id.map(|s| s.to_string()),
+                    file_id: effective_file_id,
                     kind,
-                    zip,
+                    zip: effective_zip,
                 }),
                 fetch_subtitles,
             )
@@ -1013,6 +1054,18 @@ impl AppEngine {
 
     pub async fn move_download_to_top(&self, id: &str) -> Result<()> {
         self.downloads.move_to_top(id).await
+    }
+
+    pub async fn set_download_priority(&self, id: &str, priority: DownloadPriority) -> Result<()> {
+        self.downloads.set_priority(id, priority).await
+    }
+
+    pub async fn reorder_downloads(
+        &self,
+        ordered_ids: Vec<String>,
+        activate_ids: Vec<String>,
+    ) -> Result<()> {
+        self.downloads.reorder(ordered_ids, activate_ids).await
     }
 
     pub async fn cancel_download(&self, id: &str) -> Result<()> {

@@ -1,15 +1,20 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowUpDown,
   ArrowUpToLine,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCopy,
   Download,
   ExternalLink,
   FileArchive,
   FolderOpen,
   Gauge,
+  GripVertical,
   Info,
   Layers,
+  ListOrdered,
   Pause,
   Play,
   Plus,
@@ -43,6 +48,8 @@ import { COUNT_DOWNLOADS, COUNT_ITEMS, formatPlural, useI18n, type TranslationKe
 interface DownloadsViewProps {
   snapshot: DownloadsSnapshot;
   speedUnit: SpeedUnit;
+  maxConcurrent: number;
+  onToggleOneByOne: () => void;
   isAndroid?: boolean;
   powerAction: PowerAction;
   onPowerActionChange: (action: PowerAction) => void;
@@ -52,6 +59,29 @@ interface DownloadsViewProps {
 }
 
 type DlFilter = "all" | "active" | "completed" | "failed";
+type DlSort = "queue" | "folder" | "name" | "size" | "progress" | "newest";
+type DropZoneId = "downloading" | "queued" | "paused";
+
+function queueOrderVal(t: DownloadTask): number {
+  return typeof t.queue_order === "number" ? t.queue_order : 0;
+}
+
+function normalizeFolderKey(dir: string): string {
+  return (dir || "").trim().replace(/[\\/]+$/, "").toLowerCase();
+}
+
+function folderLeafName(dir: string): string {
+  const clean = (dir || "").trim().replace(/[\\/]+$/, "");
+  if (!clean) return "";
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || clean;
+}
+
+function taskProgressFraction(t: DownloadTask): number {
+  if (t.status === "completed") return 1;
+  if (t.total_bytes > 0) return Math.min(1, t.downloaded_bytes / t.total_bytes);
+  return 0;
+}
 
 function statusColor(status: DownloadStatus) {
   switch (status) {
@@ -73,6 +103,8 @@ function statusColor(status: DownloadStatus) {
 export const DownloadsView = memo(function DownloadsView({
   snapshot,
   speedUnit,
+  maxConcurrent,
+  onToggleOneByOne,
   isAndroid = false,
   powerAction,
   onPowerActionChange,
@@ -82,11 +114,44 @@ export const DownloadsView = memo(function DownloadsView({
 }: DownloadsViewProps) {
   const { lang, t } = useI18n();
   const [filter, setFilter] = useState<DlFilter>("all");
+  const [sortBy, setSortBy] = useState<DlSort>(() => {
+    try {
+      const saved = localStorage.getItem("debridrelay_downloads_sort");
+      if (
+        saved === "queue" ||
+        saved === "folder" ||
+        saved === "name" ||
+        saved === "size" ||
+        saved === "progress" ||
+        saved === "newest"
+      ) {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return "queue";
+  });
+  const handleSortChange = useCallback((next: DlSort) => {
+    setSortBy(next);
+    try {
+      localStorage.setItem("debridrelay_downloads_sort", next);
+    } catch {
+      // ignore
+    }
+  }, []);
   const [deleteTarget, setDeleteTarget] = useState<DownloadTask | null>(null);
   const [pauseWarnTarget, setPauseWarnTarget] = useState<DownloadTask | null>(null);
   const [detailsTaskId, setDetailsTaskId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<{
+    targetId: string;
+    pos: "before" | "after";
+  } | null>(null);
+  const [dropZoneHover, setDropZoneHover] = useState<DropZoneId | null>(null);
   const speedHistoryRef = useRef<Map<string, number[]>>(new Map());
+  const isOneByOne = maxConcurrent <= 1;
 
   // Record lightweight 40-sample sparkline history per task without adding backend IPC overhead
   useEffect(() => {
@@ -181,7 +246,7 @@ export const DownloadsView = memo(function DownloadsView({
   };
 
   const filtered = useMemo(() => {
-    return snapshot.tasks.filter((t) => {
+    const base = snapshot.tasks.filter((t) => {
       if (filter === "active")
         return ["downloading", "starting", "queued", "paused"].includes(t.status);
       if (filter === "completed") return t.status === "completed";
@@ -189,7 +254,181 @@ export const DownloadsView = memo(function DownloadsView({
         return t.status === "failed" || t.status === "cancelled";
       return true;
     });
-  }, [snapshot.tasks, filter]);
+    if (sortBy === "queue") return base;
+    return [...base].sort((a, b) => {
+      switch (sortBy) {
+        case "folder": {
+          const fa = normalizeFolderKey(a.save_dir);
+          const fb = normalizeFolderKey(b.save_dir);
+          if (fa !== fb) return fa.localeCompare(fb);
+          const oa = queueOrderVal(a);
+          const ob = queueOrderVal(b);
+          if (oa !== ob) return oa - ob;
+          return a.name.localeCompare(b.name);
+        }
+        case "name":
+          return a.name.localeCompare(b.name);
+        case "size":
+          return (b.total_bytes || b.downloaded_bytes) - (a.total_bytes || a.downloaded_bytes);
+        case "progress":
+          return taskProgressFraction(b) - taskProgressFraction(a);
+        case "newest":
+          return b.created_at.localeCompare(a.created_at);
+        default:
+          return 0;
+      }
+    });
+  }, [snapshot.tasks, filter, sortBy]);
+
+  // All non-completed tasks in current queue order (backbone for Steam-style drag-and-drop)
+  const queueOrderedTasks = useMemo(() => {
+    const downloading = snapshot.tasks.filter(
+      (t) => t.status === "downloading" || t.status === "starting"
+    );
+    const queued = snapshot.tasks.filter((t) => t.status === "queued");
+    const paused = snapshot.tasks.filter(
+      (t) => t.status === "paused" || t.status === "failed" || t.status === "cancelled"
+    );
+    return [...downloading, ...queued, ...paused];
+  }, [snapshot.tasks]);
+
+  const useSteamSections =
+    sortBy === "queue" && (filter === "all" || filter === "active");
+
+  const steamSections = useMemo(() => {
+    if (!useSteamSections) return null;
+    const downloading = filtered.filter(
+      (t) => t.status === "downloading" || t.status === "starting"
+    );
+    const queued = filtered.filter((t) => t.status === "queued");
+    const paused = filtered.filter(
+      (t) => t.status === "paused" || t.status === "failed" || t.status === "cancelled"
+    );
+    const completed = filtered.filter((t) => t.status === "completed");
+    return { downloading, queued, paused, completed };
+  }, [filtered, useSteamSections]);
+
+  const clearDragState = useCallback(() => {
+    setDraggingId(null);
+    setDropIndicator(null);
+    setDropZoneHover(null);
+  }, []);
+
+  const commitReorder = useCallback(
+    async (orderedIds: string[], activateIds: string[] = []) => {
+      try {
+        await api.reorderDownloads(orderedIds, activateIds);
+      } catch (e) {
+        onNotify("error", t("toast.reorderFailed"), String(e));
+      }
+    },
+    [onNotify, t]
+  );
+
+  const handleDropOnCard = useCallback(
+    (sourceId: string, targetTask: DownloadTask, pos: "before" | "after") => {
+      clearDragState();
+      if (!sourceId || sourceId === targetTask.id) return;
+      const baseIds = queueOrderedTasks.map((t) => t.id);
+      const without = baseIds.filter((id) => id !== sourceId);
+      const targetIdx = without.indexOf(targetTask.id);
+      if (targetIdx === -1) return;
+      const insertAt = pos === "before" ? targetIdx : targetIdx + 1;
+      without.splice(insertAt, 0, sourceId);
+
+      const sourceTask = queueOrderedTasks.find((t) => t.id === sourceId);
+      const targetIsLiveOrQueued =
+        targetTask.status === "downloading" ||
+        targetTask.status === "starting" ||
+        targetTask.status === "queued";
+      const sourceIsInactive =
+        sourceTask &&
+        (sourceTask.status === "paused" ||
+          sourceTask.status === "failed" ||
+          sourceTask.status === "cancelled");
+      const activate = targetIsLiveOrQueued && sourceIsInactive ? [sourceId] : [];
+      void commitReorder(without, activate);
+    },
+    [clearDragState, queueOrderedTasks, commitReorder]
+  );
+
+  const handleDropOnSection = useCallback(
+    (sourceId: string, zone: DropZoneId) => {
+      clearDragState();
+      if (!sourceId) return;
+      const sourceTask = queueOrderedTasks.find((t) => t.id === sourceId);
+      if (!sourceTask) return;
+      const without = queueOrderedTasks.filter((t) => t.id !== sourceId);
+      let insertAt = without.length;
+      if (zone === "downloading") {
+        insertAt = 0;
+      } else if (zone === "queued") {
+        // Place right after currently downloading/starting items, at the end of queued items
+        const afterActiveIdx = without.findIndex(
+          (t) => t.status !== "downloading" && t.status !== "starting" && t.status !== "queued"
+        );
+        insertAt = afterActiveIdx === -1 ? without.length : afterActiveIdx;
+      }
+      const nextIds = without.map((t) => t.id);
+      nextIds.splice(insertAt, 0, sourceId);
+      const activate =
+        (zone === "downloading" || zone === "queued") &&
+        (sourceTask.status === "paused" ||
+          sourceTask.status === "failed" ||
+          sourceTask.status === "cancelled")
+          ? [sourceId]
+          : [];
+      void commitReorder(nextIds, activate);
+    },
+    [clearDragState, queueOrderedTasks, commitReorder]
+  );
+
+  const handleNudgeTask = useCallback(
+    (task: DownloadTask, direction: "up" | "down") => {
+      const ids = queueOrderedTasks.map((t) => t.id);
+      const idx = ids.indexOf(task.id);
+      if (idx === -1) return;
+      const targetIdx = direction === "up" ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= ids.length) return;
+      const neighbor = queueOrderedTasks[targetIdx];
+      const next = [...ids];
+      [next[idx], next[targetIdx]] = [next[targetIdx], next[idx]];
+      const activate =
+        direction === "up" &&
+        (task.status === "paused" || task.status === "failed" || task.status === "cancelled") &&
+        (neighbor.status === "downloading" ||
+          neighbor.status === "starting" ||
+          neighbor.status === "queued")
+          ? [task.id]
+          : [];
+      void commitReorder(next, activate);
+    },
+    [queueOrderedTasks, commitReorder]
+  );
+
+  const distinctFolderCount = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of filtered) {
+      const k = normalizeFolderKey(item.save_dir);
+      if (k) set.add(k);
+    }
+    return set.size;
+  }, [filtered]);
+
+  const folderGroups = useMemo(() => {
+    if (sortBy !== "folder") return null;
+    const groups: { key: string; saveDir: string; tasks: DownloadTask[] }[] = [];
+    for (const task of filtered) {
+      const key = normalizeFolderKey(task.save_dir);
+      const last = groups[groups.length - 1];
+      if (last && last.key === key) {
+        last.tasks.push(task);
+      } else {
+        groups.push({ key, saveDir: task.save_dir, tasks: [task] });
+      }
+    }
+    return groups;
+  }, [filtered, sortBy]);
 
   const completedCount = snapshot.tasks.filter(
     (t) => t.status === "completed"
@@ -327,34 +566,102 @@ export const DownloadsView = memo(function DownloadsView({
             ))}
           </div>
 
-          {!isAndroid && (
-            <div
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs ${
-                powerAction !== "none"
-                  ? "border-amber-500/45 bg-amber-500/15 text-amber-200"
-                  : "border-white/[0.08] bg-[#0b0e14] text-slate-400"
+          <div className="flex flex-wrap items-center gap-2">
+            {/* One-by-one Download Mode Toggle (Steam-style sequential queue vs concurrent) */}
+            <button
+              type="button"
+              onClick={onToggleOneByOne}
+              aria-pressed={isOneByOne}
+              title={t("downloads.oneByOneTitle")}
+              className={`db-press inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                isOneByOne
+                  ? "border-[#E78A4E]/50 bg-[#E78A4E]/15 text-[#EAE0CC]"
+                  : "border-white/[0.08] bg-[#0b0e14] text-slate-300 hover:bg-white/[0.05] hover:text-white"
               }`}
             >
-              <Power className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden sm:inline text-[11px]">{t("downloads.whenDone")}</span>
+              <ListOrdered
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  isOneByOne ? "text-[#E78A4E]" : "text-slate-400"
+                }`}
+              />
+              <span>{t("downloads.oneByOne")}</span>
+              <span
+                dir="ltr"
+                className={`rounded px-1.5 py-0 text-[10px] font-bold tabular-nums ${
+                  isOneByOne
+                    ? "bg-[#E78A4E] text-[#1B1B1E]"
+                    : "bg-white/[0.08] text-slate-400"
+                }`}
+              >
+                {isOneByOne ? "1" : `${maxConcurrent}x`}
+              </span>
+            </button>
+
+            {/* Sort Selector (Queue Order / Save Folder / Name / Size / Progress / Newest) */}
+            <div
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs ${
+                sortBy === "folder"
+                  ? "border-[#E78A4E]/40 bg-[#E78A4E]/12 text-[#EAE0CC]"
+                  : "border-white/[0.08] bg-[#0b0e14] text-slate-300"
+              }`}
+            >
+              <ArrowUpDown className="h-3.5 w-3.5 text-[#E78A4E] shrink-0" />
               <select
-                value={powerAction}
-                onChange={(e) => onPowerActionChange(e.target.value as PowerAction)}
-                title={t("downloads.whenDoneTitle")}
+                value={sortBy}
+                onChange={(e) => handleSortChange(e.target.value as DlSort)}
+                aria-label={t("downloads.sort.aria")}
                 className="bg-transparent text-xs font-medium text-slate-100 focus:outline-none cursor-pointer"
               >
-                <option value="none" className="bg-[#111622]">
-                  {t("downloads.power.none")}
+                <option value="queue" className="bg-[#111622]">
+                  {t("downloads.sort.queue")}
                 </option>
-                <option value="sleep" className="bg-[#111622]">
-                  {t("downloads.power.sleep")}
+                <option value="folder" className="bg-[#111622]">
+                  {t("downloads.sort.folder")}
                 </option>
-                <option value="shutdown" className="bg-[#111622]">
-                  {t("downloads.power.shutdown")}
+                <option value="name" className="bg-[#111622]">
+                  {t("downloads.sort.name")}
+                </option>
+                <option value="size" className="bg-[#111622]">
+                  {t("downloads.sort.size")}
+                </option>
+                <option value="progress" className="bg-[#111622]">
+                  {t("downloads.sort.progress")}
+                </option>
+                <option value="newest" className="bg-[#111622]">
+                  {t("downloads.sort.newest")}
                 </option>
               </select>
             </div>
-          )}
+
+            {!isAndroid && (
+              <div
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs ${
+                  powerAction !== "none"
+                    ? "border-amber-500/45 bg-amber-500/15 text-amber-200"
+                    : "border-white/[0.08] bg-[#0b0e14] text-slate-400"
+                }`}
+              >
+                <Power className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline text-[11px]">{t("downloads.whenDone")}</span>
+                <select
+                  value={powerAction}
+                  onChange={(e) => onPowerActionChange(e.target.value as PowerAction)}
+                  title={t("downloads.whenDoneTitle")}
+                  className="bg-transparent text-xs font-medium text-slate-100 focus:outline-none cursor-pointer"
+                >
+                  <option value="none" className="bg-[#111622]">
+                    {t("downloads.power.none")}
+                  </option>
+                  <option value="sleep" className="bg-[#111622]">
+                    {t("downloads.power.sleep")}
+                  </option>
+                  <option value="shutdown" className="bg-[#111622]">
+                    {t("downloads.power.shutdown")}
+                  </option>
+                </select>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -372,6 +679,475 @@ export const DownloadsView = memo(function DownloadsView({
               {isAndroid ? t("downloads.emptyMobile") : t("downloads.emptyDesktop")}
             </p>
           </div>
+        ) : folderGroups ? (
+          folderGroups.map((group) => (
+            <section key={group.key || "__default__"} className="space-y-2.5">
+              <div className="sticky top-0 z-10 flex items-center justify-between gap-2 rounded-xl border border-[#D4BE98]/15 bg-[#151518]/95 md:backdrop-blur px-3.5 py-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <FolderOpen className="h-3.5 w-3.5 text-[#E78A4E] shrink-0" />
+                  <span
+                    dir="ltr"
+                    title={group.saveDir}
+                    className="font-mono text-[11px] font-medium text-[#EAE0CC] truncate"
+                  >
+                    {group.saveDir || "—"}
+                  </span>
+                  <span className="rounded-full bg-[#D4BE98]/12 px-2 py-0.5 text-[10px] font-semibold text-[#D4BE98] tabular-nums shrink-0">
+                    {group.tasks.length}
+                  </span>
+                </div>
+                {group.saveDir && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      wrap(() => api.revealInFolder(group.saveDir), t("toast.openFolderFailed"))
+                    }
+                    className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.08] px-2 py-1 text-[11px] text-slate-300 hover:text-white cursor-pointer shrink-0"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    <span className="hidden sm:inline">{t("downloads.openFolder")}</span>
+                  </button>
+                )}
+              </div>
+              <div className="space-y-2.5">
+                {group.tasks.map((task) => (
+                  <DownloadCard
+                    key={task.id}
+                    task={task}
+                    selected={selectedId === task.id}
+                    onSelect={() => setSelectedId(task.id)}
+                    speedUnit={speedUnit}
+                    isAndroid={isAndroid}
+                    isVideo={isVideoName(task.name)}
+                    isArchive={isArchiveName(task.name)}
+                    showFolderChip={false}
+                    onOpenDetails={() => {
+                      setSelectedId(task.id);
+                      setDetailsTaskId(task.id);
+                    }}
+                    onExtract={() => handleExtractArchive(task)}
+                    onCopyDebug={handleCopyDebugReport}
+                    onOpenSubs={() =>
+                      onOpenSubtitles({
+                        videoPath: task.file_path,
+                        taskId: task.id,
+                        title: task.name,
+                      })
+                    }
+                    onPause={() => {
+                      if (
+                        !task.supports_range &&
+                        task.status === "downloading" &&
+                        task.downloaded_bytes > 0
+                      ) {
+                        setPauseWarnTarget(task);
+                      } else {
+                        wrap(() => api.pauseDownload(task.id), t("toast.pauseFailed"));
+                      }
+                    }}
+                    onResume={() => wrap(() => api.resumeDownload(task.id), t("toast.resumeFailed"))}
+                    onMoveToTop={() =>
+                      wrap(async () => {
+                        await api.moveDownloadToTop(task.id);
+                        onNotify("info", t("toast.movedToTop"), task.name);
+                      }, t("toast.moveToTopFailed"))
+                    }
+                    onRemoveList={() =>
+                      wrap(() => api.removeDownload(task.id, false), t("toast.removeFailed"))
+                    }
+                    onDeleteFromDevice={() => setDeleteTarget(task)}
+                    onOpenFile={() =>
+                      wrap(() => api.openFilePath(task.file_path), t("toast.openFileFailed"))
+                    }
+                    onRevealFolder={() =>
+                      wrap(() => api.revealInFolder(task.file_path), t("toast.openFolderFailed"))
+                    }
+                  />
+                ))}
+              </div>
+            </section>
+          ))
+        ) : steamSections ? (
+          <div className="space-y-4">
+            {(steamSections.downloading.length > 0 || draggingId !== null) && (
+              <section
+                className="space-y-2"
+                onDragOver={(e) => {
+                  if (!draggingId) return;
+                  e.preventDefault();
+                  setDropZoneHover("downloading");
+                }}
+                onDragLeave={() => {
+                  if (dropZoneHover === "downloading") setDropZoneHover(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const sid = e.dataTransfer.getData("text/plain") || draggingId;
+                  if (sid) handleDropOnSection(sid, "downloading");
+                }}
+              >
+                <div className="flex items-center justify-between gap-2 px-1 text-[11px] font-semibold uppercase tracking-wider text-[#99896E]">
+                  <span className="inline-flex items-center gap-2">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#E78A4E]" />
+                    <span>{t("downloads.section.downloading", { count: steamSections.downloading.length })}</span>
+                  </span>
+                  {queueOrderedTasks.length > 1 && (
+                    <span className="text-[10px] font-normal normal-case tracking-normal text-[#766A56]">
+                      {t("downloads.dragReorderHint")}
+                    </span>
+                  )}
+                </div>
+                {steamSections.downloading.length === 0 ? (
+                  <div
+                    className={`rounded-xl border border-dashed px-4 py-3 text-center text-xs transition-colors ${
+                      dropZoneHover === "downloading"
+                        ? "border-[#E78A4E] bg-[#E78A4E]/12 text-[#EAE0CC]"
+                        : "border-white/[0.12] bg-white/[0.02] text-slate-500"
+                    }`}
+                  >
+                    {t("downloads.dropToDownloadNow")}
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {steamSections.downloading.map((task) => {
+                      const qIdx = queueOrderedTasks.findIndex((x) => x.id === task.id);
+                      return (
+                        <DownloadCard
+                          key={task.id}
+                          task={task}
+                          selected={selectedId === task.id}
+                          onSelect={() => setSelectedId(task.id)}
+                          speedUnit={speedUnit}
+                          isAndroid={isAndroid}
+                          isVideo={isVideoName(task.name)}
+                          isArchive={isArchiveName(task.name)}
+                          showFolderChip={distinctFolderCount > 1}
+                          draggableQueue={queueOrderedTasks.length > 1}
+                          isDragging={draggingId === task.id}
+                          dropPos={
+                            dropIndicator?.targetId === task.id ? dropIndicator.pos : null
+                          }
+                          canMoveUp={qIdx > 0}
+                          canMoveDown={qIdx >= 0 && qIdx < queueOrderedTasks.length - 1}
+                          onMoveUp={() => handleNudgeTask(task, "up")}
+                          onMoveDown={() => handleNudgeTask(task, "down")}
+                          onDragStartCard={() => setDraggingId(task.id)}
+                          onDragOverCard={(pos) => {
+                            if (draggingId && draggingId !== task.id) {
+                              setDropZoneHover(null);
+                              setDropIndicator({ targetId: task.id, pos });
+                            }
+                          }}
+                          onDropOnCard={(sid, pos) => handleDropOnCard(sid, task, pos)}
+                          onDragEndCard={clearDragState}
+                          onOpenDetails={() => {
+                            setSelectedId(task.id);
+                            setDetailsTaskId(task.id);
+                          }}
+                          onExtract={() => handleExtractArchive(task)}
+                          onCopyDebug={handleCopyDebugReport}
+                          onOpenSubs={() =>
+                            onOpenSubtitles({
+                              videoPath: task.file_path,
+                              taskId: task.id,
+                              title: task.name,
+                            })
+                          }
+                          onPause={() => {
+                            if (
+                              !task.supports_range &&
+                              task.status === "downloading" &&
+                              task.downloaded_bytes > 0
+                            ) {
+                              setPauseWarnTarget(task);
+                            } else {
+                              wrap(() => api.pauseDownload(task.id), t("toast.pauseFailed"));
+                            }
+                          }}
+                          onResume={() =>
+                            wrap(() => api.resumeDownload(task.id), t("toast.resumeFailed"))
+                          }
+                          onMoveToTop={() =>
+                            wrap(async () => {
+                              await api.moveDownloadToTop(task.id);
+                              onNotify("info", t("toast.movedToTop"), task.name);
+                            }, t("toast.moveToTopFailed"))
+                          }
+                          onRemoveList={() =>
+                            wrap(() => api.removeDownload(task.id, false), t("toast.removeFailed"))
+                          }
+                          onDeleteFromDevice={() => setDeleteTarget(task)}
+                          onOpenFile={() =>
+                            wrap(() => api.openFilePath(task.file_path), t("toast.openFileFailed"))
+                          }
+                          onRevealFolder={() =>
+                            wrap(
+                              () => api.revealInFolder(task.file_path),
+                              t("toast.openFolderFailed")
+                            )
+                          }
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {(steamSections.queued.length > 0 ||
+              draggingId !== null ||
+              (steamSections.downloading.length > 0 && steamSections.paused.length > 0)) && (
+              <section
+                className="space-y-2"
+                onDragOver={(e) => {
+                  if (!draggingId) return;
+                  e.preventDefault();
+                  setDropZoneHover("queued");
+                }}
+                onDragLeave={() => {
+                  if (dropZoneHover === "queued") setDropZoneHover(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const sid = e.dataTransfer.getData("text/plain") || draggingId;
+                  if (sid) handleDropOnSection(sid, "queued");
+                }}
+              >
+                <div className="flex items-center justify-between gap-2 px-1 text-[11px] font-semibold uppercase tracking-wider text-[#99896E]">
+                  <span>{t("downloads.section.upNext", { count: steamSections.queued.length })}</span>
+                </div>
+                {steamSections.queued.length === 0 ? (
+                  <div
+                    className={`rounded-xl border border-dashed px-4 py-3 text-center text-xs transition-colors ${
+                      dropZoneHover === "queued"
+                        ? "border-[#E78A4E] bg-[#E78A4E]/12 text-[#EAE0CC]"
+                        : "border-white/[0.12] bg-white/[0.02] text-slate-500"
+                    }`}
+                  >
+                    {t("downloads.dropToQueueNext")}
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {steamSections.queued.map((task) => {
+                      const qIdx = queueOrderedTasks.findIndex((x) => x.id === task.id);
+                      return (
+                        <DownloadCard
+                          key={task.id}
+                          task={task}
+                          selected={selectedId === task.id}
+                          onSelect={() => setSelectedId(task.id)}
+                          speedUnit={speedUnit}
+                          isAndroid={isAndroid}
+                          isVideo={isVideoName(task.name)}
+                          isArchive={isArchiveName(task.name)}
+                          showFolderChip={distinctFolderCount > 1}
+                          draggableQueue={queueOrderedTasks.length > 1}
+                          isDragging={draggingId === task.id}
+                          dropPos={
+                            dropIndicator?.targetId === task.id ? dropIndicator.pos : null
+                          }
+                          canMoveUp={qIdx > 0}
+                          canMoveDown={qIdx >= 0 && qIdx < queueOrderedTasks.length - 1}
+                          onMoveUp={() => handleNudgeTask(task, "up")}
+                          onMoveDown={() => handleNudgeTask(task, "down")}
+                          onDragStartCard={() => setDraggingId(task.id)}
+                          onDragOverCard={(pos) => {
+                            if (draggingId && draggingId !== task.id) {
+                              setDropZoneHover(null);
+                              setDropIndicator({ targetId: task.id, pos });
+                            }
+                          }}
+                          onDropOnCard={(sid, pos) => handleDropOnCard(sid, task, pos)}
+                          onDragEndCard={clearDragState}
+                          onOpenDetails={() => {
+                            setSelectedId(task.id);
+                            setDetailsTaskId(task.id);
+                          }}
+                          onExtract={() => handleExtractArchive(task)}
+                          onCopyDebug={handleCopyDebugReport}
+                          onOpenSubs={() =>
+                            onOpenSubtitles({
+                              videoPath: task.file_path,
+                              taskId: task.id,
+                              title: task.name,
+                            })
+                          }
+                          onPause={() =>
+                            wrap(() => api.pauseDownload(task.id), t("toast.pauseFailed"))
+                          }
+                          onResume={() =>
+                            wrap(() => api.resumeDownload(task.id), t("toast.resumeFailed"))
+                          }
+                          onMoveToTop={() =>
+                            wrap(async () => {
+                              await api.moveDownloadToTop(task.id);
+                              onNotify("info", t("toast.movedToTop"), task.name);
+                            }, t("toast.moveToTopFailed"))
+                          }
+                          onRemoveList={() =>
+                            wrap(() => api.removeDownload(task.id, false), t("toast.removeFailed"))
+                          }
+                          onDeleteFromDevice={() => setDeleteTarget(task)}
+                          onOpenFile={() =>
+                            wrap(() => api.openFilePath(task.file_path), t("toast.openFileFailed"))
+                          }
+                          onRevealFolder={() =>
+                            wrap(
+                              () => api.revealInFolder(task.file_path),
+                              t("toast.openFolderFailed")
+                            )
+                          }
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {steamSections.paused.length > 0 && (
+              <section className="space-y-2">
+                <div className="flex items-center justify-between gap-2 px-1 text-[11px] font-semibold uppercase tracking-wider text-[#766A56]">
+                  <span>{t("downloads.section.paused", { count: steamSections.paused.length })}</span>
+                </div>
+                <div className="space-y-2.5">
+                  {steamSections.paused.map((task) => {
+                    const qIdx = queueOrderedTasks.findIndex((x) => x.id === task.id);
+                    return (
+                      <DownloadCard
+                        key={task.id}
+                        task={task}
+                        selected={selectedId === task.id}
+                        onSelect={() => setSelectedId(task.id)}
+                        speedUnit={speedUnit}
+                        isAndroid={isAndroid}
+                        isVideo={isVideoName(task.name)}
+                        isArchive={isArchiveName(task.name)}
+                        showFolderChip={distinctFolderCount > 1}
+                        draggableQueue={queueOrderedTasks.length > 1}
+                        isDragging={draggingId === task.id}
+                        dropPos={
+                          dropIndicator?.targetId === task.id ? dropIndicator.pos : null
+                        }
+                        canMoveUp={qIdx > 0}
+                        canMoveDown={qIdx >= 0 && qIdx < queueOrderedTasks.length - 1}
+                        onMoveUp={() => handleNudgeTask(task, "up")}
+                        onMoveDown={() => handleNudgeTask(task, "down")}
+                        onDragStartCard={() => setDraggingId(task.id)}
+                        onDragOverCard={(pos) => {
+                          if (draggingId && draggingId !== task.id) {
+                            setDropZoneHover(null);
+                            setDropIndicator({ targetId: task.id, pos });
+                          }
+                        }}
+                        onDropOnCard={(sid, pos) => handleDropOnCard(sid, task, pos)}
+                        onDragEndCard={clearDragState}
+                        onOpenDetails={() => {
+                          setSelectedId(task.id);
+                          setDetailsTaskId(task.id);
+                        }}
+                        onExtract={() => handleExtractArchive(task)}
+                        onCopyDebug={handleCopyDebugReport}
+                        onOpenSubs={() =>
+                          onOpenSubtitles({
+                            videoPath: task.file_path,
+                            taskId: task.id,
+                            title: task.name,
+                          })
+                        }
+                        onPause={() =>
+                          wrap(() => api.pauseDownload(task.id), t("toast.pauseFailed"))
+                        }
+                        onResume={() =>
+                          wrap(() => api.resumeDownload(task.id), t("toast.resumeFailed"))
+                        }
+                        onMoveToTop={() =>
+                          wrap(async () => {
+                            await api.moveDownloadToTop(task.id);
+                            onNotify("info", t("toast.movedToTop"), task.name);
+                          }, t("toast.moveToTopFailed"))
+                        }
+                        onRemoveList={() =>
+                          wrap(() => api.removeDownload(task.id, false), t("toast.removeFailed"))
+                        }
+                        onDeleteFromDevice={() => setDeleteTarget(task)}
+                        onOpenFile={() =>
+                          wrap(() => api.openFilePath(task.file_path), t("toast.openFileFailed"))
+                        }
+                        onRevealFolder={() =>
+                          wrap(
+                            () => api.revealInFolder(task.file_path),
+                            t("toast.openFolderFailed")
+                          )
+                        }
+                      />
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {steamSections.completed.length > 0 && (
+              <section className="space-y-2">
+                <div className="flex items-center justify-between gap-2 px-1 text-[11px] font-semibold uppercase tracking-wider text-[#766A56]">
+                  <span>
+                    {t("downloads.section.completed", { count: steamSections.completed.length })}
+                  </span>
+                </div>
+                <div className="space-y-2.5">
+                  {steamSections.completed.map((task) => (
+                    <DownloadCard
+                      key={task.id}
+                      task={task}
+                      selected={selectedId === task.id}
+                      onSelect={() => setSelectedId(task.id)}
+                      speedUnit={speedUnit}
+                      isAndroid={isAndroid}
+                      isVideo={isVideoName(task.name)}
+                      isArchive={isArchiveName(task.name)}
+                      showFolderChip={distinctFolderCount > 1}
+                      onOpenDetails={() => {
+                        setSelectedId(task.id);
+                        setDetailsTaskId(task.id);
+                      }}
+                      onExtract={() => handleExtractArchive(task)}
+                      onCopyDebug={handleCopyDebugReport}
+                      onOpenSubs={() =>
+                        onOpenSubtitles({
+                          videoPath: task.file_path,
+                          taskId: task.id,
+                          title: task.name,
+                        })
+                      }
+                      onPause={() => wrap(() => api.pauseDownload(task.id), t("toast.pauseFailed"))}
+                      onResume={() =>
+                        wrap(() => api.resumeDownload(task.id), t("toast.resumeFailed"))
+                      }
+                      onMoveToTop={() =>
+                        wrap(async () => {
+                          await api.moveDownloadToTop(task.id);
+                          onNotify("info", t("toast.movedToTop"), task.name);
+                        }, t("toast.moveToTopFailed"))
+                      }
+                      onRemoveList={() =>
+                        wrap(() => api.removeDownload(task.id, false), t("toast.removeFailed"))
+                      }
+                      onDeleteFromDevice={() => setDeleteTarget(task)}
+                      onOpenFile={() =>
+                        wrap(() => api.openFilePath(task.file_path), t("toast.openFileFailed"))
+                      }
+                      onRevealFolder={() =>
+                        wrap(
+                          () => api.revealInFolder(task.file_path),
+                          t("toast.openFolderFailed")
+                        )
+                      }
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
         ) : (
           filtered.map((task) => (
             <DownloadCard
@@ -383,6 +1159,7 @@ export const DownloadsView = memo(function DownloadsView({
               isAndroid={isAndroid}
               isVideo={isVideoName(task.name)}
               isArchive={isArchiveName(task.name)}
+              showFolderChip={distinctFolderCount > 1}
               onOpenDetails={() => {
                 setSelectedId(task.id);
                 setDetailsTaskId(task.id);
@@ -482,6 +1259,18 @@ interface DownloadCardProps {
   isAndroid: boolean;
   isVideo: boolean;
   isArchive: boolean;
+  showFolderChip?: boolean;
+  draggableQueue?: boolean;
+  isDragging?: boolean;
+  dropPos?: "before" | "after" | null;
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
+  onDragStartCard?: () => void;
+  onDragOverCard?: (pos: "before" | "after") => void;
+  onDropOnCard?: (sourceId: string, pos: "before" | "after") => void;
+  onDragEndCard?: () => void;
   onOpenDetails: () => void;
   onExtract: () => void;
   onCopyDebug: () => void;
@@ -503,6 +1292,18 @@ const DownloadCard = memo(function DownloadCard({
   isAndroid,
   isVideo,
   isArchive,
+  showFolderChip = false,
+  draggableQueue = false,
+  isDragging = false,
+  dropPos = null,
+  canMoveUp = false,
+  canMoveDown = false,
+  onMoveUp,
+  onMoveDown,
+  onDragStartCard,
+  onDragOverCard,
+  onDropOnCard,
+  onDragEndCard,
   onOpenDetails,
   onExtract,
   onCopyDebug,
@@ -534,14 +1335,64 @@ const DownloadCard = memo(function DownloadCard({
 
   return (
     <div
+      draggable={draggableQueue}
+      onDragStart={(e) => {
+        if (!draggableQueue) return;
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", task.id);
+        onDragStartCard?.();
+      }}
+      onDragOver={(e) => {
+        if (!draggableQueue) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = e.currentTarget.getBoundingClientRect();
+        const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+        onDragOverCard?.(pos);
+      }}
+      onDrop={(e) => {
+        if (!draggableQueue) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = e.currentTarget.getBoundingClientRect();
+        const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+        const sid = e.dataTransfer.getData("text/plain");
+        if (sid) onDropOnCard?.(sid, pos);
+      }}
+      onDragEnd={() => onDragEndCard?.()}
       onClick={onSelect}
-      className={`rounded-xl border bg-[#111622] px-4 py-3.5 space-y-3 transition-colors duration-150 ${
-        selected ? "border-[#E78A4E]/45" : "border-white/[0.07] hover:border-[#D4BE98]/20"
+      className={`relative rounded-xl border bg-[#111622] px-4 py-3.5 space-y-3 transition-all duration-150 ${
+        isDragging
+          ? "opacity-45 scale-[0.99] border-[#E78A4E]/50"
+          : selected
+          ? "border-[#E78A4E]/45"
+          : "border-white/[0.07] hover:border-[#D4BE98]/20"
       }`}
     >
-      {/* Row 1: Filename + Badges + Actions */}
+      {dropPos === "before" && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-[5px] inset-x-2 h-[3px] rounded-full bg-[#E78A4E] shadow-[0_0_8px_rgba(231,138,78,0.75)]"
+        />
+      )}
+      {dropPos === "after" && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-[5px] inset-x-2 h-[3px] rounded-full bg-[#E78A4E] shadow-[0_0_8px_rgba(231,138,78,0.75)]"
+        />
+      )}
+      {/* Row 1: Drag Handle + Filename + Badges + Actions */}
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5 sm:gap-3">
-        <div className="min-w-0 flex-1 w-full">
+        <div className="flex items-start gap-2.5 min-w-0 flex-1 w-full">
+          {draggableQueue && (
+            <div
+              title={t("downloads.dragReorderHint")}
+              className="mt-0.5 flex flex-col items-center justify-center text-[#766A56] hover:text-[#EAE0CC] cursor-grab active:cursor-grabbing shrink-0 select-none"
+            >
+              <GripVertical className="h-4 w-4" />
+            </div>
+          )}
+          <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             {task.status === "completed" && (
               <CheckCircle2 className="h-4 w-4 text-cyan-400 shrink-0" />
@@ -565,6 +1416,23 @@ const DownloadCard = memo(function DownloadCard({
             >
               {statusLabel}
             </span>
+
+            {showFolderChip && task.save_dir && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRevealFolder();
+                }}
+                title={task.save_dir}
+                className="inline-flex items-center gap-1 rounded border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07] px-1.5 py-0.5 text-[10px] text-slate-300 max-w-[140px] truncate cursor-pointer"
+              >
+                <FolderOpen className="h-2.5 w-2.5 text-[#D4BE98] shrink-0" />
+                <span dir="ltr" className="truncate">
+                  {folderLeafName(task.save_dir)}
+                </span>
+              </button>
+            )}
 
             {task.waiting_for_network && (
               <span className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
@@ -632,10 +1500,42 @@ const DownloadCard = memo(function DownloadCard({
               </span>
             )}
           </div>
+          </div>
         </div>
 
         {/* Action buttons */}
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-1 shrink-0">
+          {draggableQueue && (canMoveUp || canMoveDown) && (
+            <div className="inline-flex items-center rounded-lg border border-white/[0.08] bg-white/[0.03] overflow-hidden">
+              <button
+                type="button"
+                disabled={!canMoveUp}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onMoveUp?.();
+                }}
+                title={t("downloads.moveUpTitle")}
+                aria-label={t("downloads.moveUpTitle")}
+                className="p-1.5 text-slate-300 hover:text-white hover:bg-white/[0.08] disabled:opacity-30 cursor-pointer disabled:cursor-default"
+              >
+                <ChevronUp className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={!canMoveDown}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onMoveDown?.();
+                }}
+                title={t("downloads.moveDownTitle")}
+                aria-label={t("downloads.moveDownTitle")}
+                className="p-1.5 text-slate-300 hover:text-white hover:bg-white/[0.08] disabled:opacity-30 cursor-pointer disabled:cursor-default"
+              >
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           {task.status === "queued" && (
             <button
               onClick={onMoveToTop}

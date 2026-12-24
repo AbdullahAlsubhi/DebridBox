@@ -152,6 +152,8 @@ export type DownloadStatus =
   | "failed"
   | "cancelled";
 
+export type DownloadPriority = "high" | "normal" | "low";
+
 export interface SegmentProgress {
   index: number;
   start: number;
@@ -171,6 +173,8 @@ export interface DownloadTask {
   speed_bytes_per_sec: number;
   eta_seconds: number | null;
   status: DownloadStatus;
+  priority?: DownloadPriority;
+  queue_order?: number;
   error: string | null;
   connections: number;
   supports_range: boolean;

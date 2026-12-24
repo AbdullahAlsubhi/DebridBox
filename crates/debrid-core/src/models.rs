@@ -349,6 +349,42 @@ pub struct CloudDownloadSource {
     pub zip: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadPriority {
+    High,
+    #[default]
+    Normal,
+    Low,
+}
+
+impl DownloadPriority {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Normal => "normal",
+            Self::Low => "low",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "high" => Self::High,
+            "low" => Self::Low,
+            _ => Self::Normal,
+        }
+    }
+
+    /// Lower rank = scheduled earlier.
+    pub fn rank(&self) -> u8 {
+        match self {
+            Self::High => 0,
+            Self::Normal => 1,
+            Self::Low => 2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadTask {
     pub id: String,
@@ -361,6 +397,10 @@ pub struct DownloadTask {
     pub speed_bytes_per_sec: u64,
     pub eta_seconds: Option<u64>,
     pub status: DownloadStatus,
+    #[serde(default)]
+    pub priority: DownloadPriority,
+    #[serde(default)]
+    pub queue_order: i64,
     pub error: Option<String>,
     pub connections: usize,
     pub supports_range: bool,

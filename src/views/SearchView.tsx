@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   Bookmark,
+  CheckSquare,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -17,11 +18,13 @@ import {
   RefreshCw,
   Search,
   SlidersHorizontal,
+  Square,
   X,
   Zap,
 } from "lucide-react";
 import { BrandLoader, BrandMark } from "../components/BrandMark";
 import {
+  COUNT_FILES,
   COUNT_ITEMS,
   COUNT_RESULTS,
   formatPlural,
@@ -39,11 +42,18 @@ import type {
   SearchResult,
 } from "../types";
 import { api } from "../lib/api";
-import { formatBytes, formatRelativeDate } from "../lib/format";
+import {
+  formatBytes,
+  formatRelativeDate,
+  isTorrentJunkFile,
+  joinFolderPath,
+  sanitizeFolderName,
+} from "../lib/format";
 
 interface SearchViewProps {
   activeAccount: AccountView | null;
   autoDownloadCached: boolean;
+  createPackSubfolder?: boolean;
   isAndroid?: boolean;
   engines?: SearchEngineDescriptor[];
   watchNewCount?: number;
@@ -205,6 +215,8 @@ const PAGE_STEP = 40;
 
 interface MobileSearchCardProps {
   item: SearchResult;
+  selected: boolean;
+  onToggleSelect: (id: string) => void;
   busyHash: string | null;
   onDownload: (item: SearchResult) => void;
   onSendToCloud: (item: SearchResult) => void;
@@ -215,6 +227,8 @@ interface MobileSearchCardProps {
 
 const MobileSearchCard = memo(function MobileSearchCard({
   item,
+  selected,
+  onToggleSelect,
   busyHash,
   onDownload,
   onSendToCloud,
@@ -229,10 +243,30 @@ const MobileSearchCard = memo(function MobileSearchCard({
   const mediaTags = item.media_tags ?? [];
 
   return (
-    <article className="touch-card rounded-xl border border-white/[0.07] bg-[#111622] p-3 space-y-2">
-      <h3 dir="auto" className="text-[13px] font-medium text-slate-100 leading-snug line-clamp-2 break-words">
-        {item.title}
-      </h3>
+    <article
+      className={`touch-card rounded-xl border p-3 space-y-2 transition-colors ${
+        selected
+          ? "border-[#E78A4E]/50 bg-[#E78A4E]/[0.08]"
+          : "border-white/[0.07] bg-[#111622]"
+      }`}
+    >
+      <div className="flex items-start gap-2.5">
+        <button
+          type="button"
+          onClick={() => onToggleSelect(item.id)}
+          aria-label={t("search.selectForBulk")}
+          className="mt-0.5 shrink-0 text-slate-500 hover:text-[#E78A4E] cursor-pointer"
+        >
+          {selected ? (
+            <CheckSquare className="h-4 w-4 text-[#E78A4E]" />
+          ) : (
+            <Square className="h-4 w-4" />
+          )}
+        </button>
+        <h3 dir="auto" className="min-w-0 flex-1 text-[13px] font-medium text-slate-100 leading-snug line-clamp-2 break-words">
+          {item.title}
+        </h3>
+      </div>
 
       {(item.cached !== null || mediaTags.length > 0 || langs.length > 0) && (
         <div className="flex flex-wrap items-center gap-1 text-[10px]">
@@ -358,6 +392,7 @@ const MobileSearchCard = memo(function MobileSearchCard({
 export const SearchView = memo(function SearchView({
   activeAccount,
   autoDownloadCached,
+  createPackSubfolder = true,
   isAndroid = false,
   engines = [],
   watchNewCount = 0,
@@ -392,6 +427,12 @@ export const SearchView = memo(function SearchView({
   const [sortKey, setSortKey] = useState<SortKey>("cached");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [busyHash, setBusyHash] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkProgress, setBulkProgress] = useState<{
+    mode: "download" | "cloud";
+    done: number;
+    total: number;
+  } | null>(null);
   const [visibleCount, setVisibleCount] = useState<number>(INITIAL_PAGE_SIZE);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState<boolean>(false);
   const [trackersExpanded, setTrackersExpanded] = useState<boolean>(false);
@@ -444,6 +485,7 @@ export const SearchView = memo(function SearchView({
     }
     setActiveTrackerFilters(new Set());
     setActiveQualityFilters(new Set());
+    setSelectedIds(new Set());
     setTrackersExpanded(false);
     setSearching(true);
     try {
@@ -702,6 +744,172 @@ export const SearchView = memo(function SearchView({
     () => displayedResults.slice(0, visibleCount),
     [displayedResults, visibleCount]
   );
+
+  const selectedResults = useMemo(
+    () => (response ? response.results.filter((r) => selectedIds.has(r.id)) : []),
+    [response, selectedIds]
+  );
+
+  const selectedBytes = useMemo(
+    () => selectedResults.reduce((acc, r) => acc + (r.size || 0), 0),
+    [selectedResults]
+  );
+
+  const allVisibleSelected =
+    visibleResults.length > 0 && visibleResults.every((r) => selectedIds.has(r.id));
+
+  const toggleSelectResult = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const r of visibleResults) next.delete(r.id);
+        return next;
+      });
+    } else {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const r of visibleResults) next.add(r.id);
+        return next;
+      });
+    }
+  };
+
+  const handleBulkDownloadSelected = async () => {
+    if (selectedResults.length === 0 || bulkProgress) return;
+    if (!activeAccount) {
+      onNotify("info", t("toast.connectFirst"), t("toast.connectFirstDetail"));
+      onGoToSettings();
+      return;
+    }
+
+    const batchLabel =
+      selectedResults.length === 1
+        ? selectedResults[0].title
+        : formatPlural(lang, selectedResults.length, COUNT_ITEMS);
+    const choice = await requestSaveDir(batchLabel, selectedBytes);
+    if (choice === null) return;
+
+    setBulkProgress({ mode: "download", done: 0, total: selectedResults.length });
+    let startedDownloads = 0;
+    let addedToCloudOnly = 0;
+    let failed = 0;
+
+    for (let idx = 0; idx < selectedResults.length; idx++) {
+      const item = selectedResults[idx];
+      try {
+        const outcome = await api.sendAndDownload(
+          item.magnet,
+          item.title,
+          true,
+          choice.dir,
+          choice.fetchSubtitles
+        );
+        if (outcome.started_downloads.length > 0) {
+          startedDownloads += outcome.started_downloads.length;
+        } else if (outcome.needs_file_selection && outcome.item) {
+          const realFiles = outcome.item.files.filter(
+            (f) => !isTorrentJunkFile(f.short_name, f.size) && !isTorrentJunkFile(f.name, f.size)
+          );
+          const filesToQueue = realFiles.length > 0 ? realFiles : outcome.item.files;
+          const targetDir =
+            createPackSubfolder && filesToQueue.length >= 2
+              ? joinFolderPath(choice.dir, sanitizeFolderName(outcome.item.name))
+              : choice.dir;
+          for (const f of filesToQueue) {
+            await api.downloadCloudFile({
+              itemId: outcome.item.id,
+              fileId: f.id,
+              fileName: f.short_name,
+              kind: outcome.item.kind,
+              zip: false,
+              accountId: outcome.item.account_id,
+              saveDir: targetDir,
+              fetchSubtitles: choice.fetchSubtitles,
+            });
+            startedDownloads++;
+          }
+        } else {
+          addedToCloudOnly++;
+        }
+      } catch {
+        failed++;
+      }
+      setBulkProgress({ mode: "download", done: idx + 1, total: selectedResults.length });
+    }
+
+    setBulkProgress(null);
+    setSelectedIds(new Set());
+    onCloudUpdated();
+
+    if (startedDownloads > 0) {
+      onNotify(
+        "success",
+        t("filePicker.queued", { files: formatPlural(lang, startedDownloads, COUNT_FILES) }),
+        addedToCloudOnly > 0
+          ? `${t("toast.addedToCloud")} (+${addedToCloudOnly})`
+          : failed > 0
+          ? t("toast.failedCount", { count: failed })
+          : t("toast.savingTo", { dir: choice.dir })
+      );
+      onDownloadStarted();
+    } else if (addedToCloudOnly > 0) {
+      onNotify(
+        "success",
+        t("toast.addedToCloud"),
+        formatPlural(lang, addedToCloudOnly, COUNT_ITEMS)
+      );
+    } else if (failed > 0) {
+      onNotify("error", t("toast.debridActionFailed"), t("toast.failedCount", { count: failed }));
+    }
+  };
+
+  const handleBulkAddToCloud = async () => {
+    if (selectedResults.length === 0 || bulkProgress) return;
+    if (!activeAccount) {
+      onNotify("info", t("toast.connectFirst"), t("toast.connectFirstShort"));
+      onGoToSettings();
+      return;
+    }
+
+    setBulkProgress({ mode: "cloud", done: 0, total: selectedResults.length });
+    let added = 0;
+    let failed = 0;
+
+    for (let idx = 0; idx < selectedResults.length; idx++) {
+      const item = selectedResults[idx];
+      try {
+        await api.addMagnet(item.magnet, false, item.title);
+        added++;
+      } catch {
+        failed++;
+      }
+      setBulkProgress({ mode: "cloud", done: idx + 1, total: selectedResults.length });
+    }
+
+    setBulkProgress(null);
+    setSelectedIds(new Set());
+    onCloudUpdated();
+    if (added > 0) {
+      onNotify(
+        "success",
+        t("toast.sentToCloud"),
+        failed > 0
+          ? `${formatPlural(lang, added, COUNT_ITEMS)} · ${t("toast.failedCount", { count: failed })}`
+          : formatPlural(lang, added, COUNT_ITEMS)
+      );
+    } else if (failed > 0) {
+      onNotify("error", t("toast.sendToCloudFailed"), t("toast.failedCount", { count: failed }));
+    }
+  };
 
   const activeMobileFilterCount =
     activeTrackerFilters.size +
@@ -1215,6 +1423,62 @@ export const SearchView = memo(function SearchView({
             </div>
           );
         })()}
+        {/* Bulk Multi-Select Download Bar */}
+        {selectedResults.length > 0 && (
+          <div className="db-banner-enter flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E78A4E]/35 bg-[#E78A4E]/10 px-3.5 py-2 text-xs">
+            <div className="text-[#EAE0CC] font-medium tabular-nums">
+              {t("search.selectedSummary", {
+                items: formatPlural(lang, selectedResults.length, COUNT_ITEMS),
+                size: formatBytes(selectedBytes),
+              })}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                disabled={bulkProgress !== null}
+                className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.08] px-2.5 py-1 text-xs text-slate-200 cursor-pointer disabled:opacity-50"
+              >
+                <X className="h-3 w-3" />
+                <span>{t("common.clear")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleBulkAddToCloud}
+                disabled={bulkProgress !== null}
+                className="db-press inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 hover:bg-indigo-500/25 px-3 py-1 text-xs font-semibold text-indigo-200 cursor-pointer disabled:opacity-50"
+              >
+                {bulkProgress?.mode === "cloud" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CloudUpload className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {bulkProgress?.mode === "cloud"
+                    ? t("cloud.queueing", { done: bulkProgress.done, total: bulkProgress.total })
+                    : t("search.addSelectedCloud", { count: selectedResults.length })}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={handleBulkDownloadSelected}
+                disabled={bulkProgress !== null}
+                className="db-press inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+              >
+                {bulkProgress?.mode === "download" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {bulkProgress?.mode === "download"
+                    ? t("cloud.queueing", { done: bulkProgress.done, total: bulkProgress.total })
+                    : t("search.downloadSelected", { count: selectedResults.length })}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
         {searching && response && (
           <div
             aria-hidden="true"
@@ -1340,6 +1604,8 @@ export const SearchView = memo(function SearchView({
                 <MobileSearchCard
                   key={item.id}
                   item={item}
+                  selected={selectedIds.has(item.id)}
+                  onToggleSelect={toggleSelectResult}
                   busyHash={busyHash}
                   onDownload={handleInstantDownload}
                   onSendToCloud={handleSendToCloud}
@@ -1354,9 +1620,24 @@ export const SearchView = memo(function SearchView({
             <table className="hidden md:table table-fixed w-full text-start border-collapse">
               <thead className="sticky top-0 z-10 bg-[#101521]/95 md:backdrop-blur border-b border-white/[0.08] text-[11px] uppercase tracking-wider text-slate-400 select-none">
               <tr>
+                <th className="py-2.5 ps-4 pe-1 w-[2.5rem] text-start align-middle">
+                  <button
+                    type="button"
+                    onClick={toggleSelectAllVisible}
+                    title={allVisibleSelected ? t("common.deselectAll") : t("common.selectAll")}
+                    aria-label={allVisibleSelected ? t("common.deselectAll") : t("common.selectAll")}
+                    className="inline-flex items-center justify-center text-slate-400 hover:text-[#E78A4E] cursor-pointer"
+                  >
+                    {allVisibleSelected ? (
+                      <CheckSquare className="h-3.5 w-3.5 text-[#E78A4E]" />
+                    ) : (
+                      <Square className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </th>
                 <th
                   onClick={() => handleSort("cached")}
-                  className="py-2.5 ps-4 pe-3 w-[7.25rem] text-start whitespace-nowrap cursor-pointer hover:text-white"
+                  className="py-2.5 ps-2 pe-3 w-[6.75rem] text-start whitespace-nowrap cursor-pointer hover:text-white"
                 >
                   {t("search.col.cache")} <SortIcon col="cached" />
                 </th>
@@ -1403,14 +1684,34 @@ export const SearchView = memo(function SearchView({
               {visibleResults.map((item) => {
                 const isDlBusy = busyHash === `dl:${item.id}`;
                 const isCloudBusy = busyHash === `cloud:${item.id}`;
+                const isSelected = selectedIds.has(item.id);
                 const langs = item.languages ?? [];
                 const mediaTags = item.media_tags ?? [];
                 return (
                   <tr
                     key={item.id}
-                    className="group hover:bg-indigo-500/[0.06] transition-colors"
+                    className={`group transition-colors ${
+                      isSelected
+                        ? "bg-[#E78A4E]/[0.08] hover:bg-[#E78A4E]/[0.12]"
+                        : "hover:bg-indigo-500/[0.06]"
+                    }`}
                   >
-                    <td className="py-2.5 ps-4 pe-3 whitespace-nowrap align-middle">
+                    <td className="py-2.5 ps-4 pe-1 align-middle">
+                      <button
+                        type="button"
+                        onClick={() => toggleSelectResult(item.id)}
+                        title={t("search.selectForBulk")}
+                        aria-label={t("search.selectForBulk")}
+                        className="inline-flex items-center justify-center text-slate-500 hover:text-[#E78A4E] cursor-pointer"
+                      >
+                        {isSelected ? (
+                          <CheckSquare className="h-3.5 w-3.5 text-[#E78A4E]" />
+                        ) : (
+                          <Square className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </td>
+                    <td className="py-2.5 ps-2 pe-3 whitespace-nowrap align-middle">
                       {item.cached === true ? (
                         <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                           <Zap className="h-3 w-3 fill-emerald-400 text-emerald-400" />

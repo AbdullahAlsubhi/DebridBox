@@ -3,10 +3,10 @@ pub mod planner;
 pub mod sparse;
 pub mod state;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::future::Future;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,18 +21,20 @@ use reqwest::header::{
     LAST_MODIFIED, RANGE,
 };
 use reqwest::{Client, StatusCode};
+use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch, Mutex, RwLock};
 use uuid::Uuid;
 
-use crate::downloader::planner::{Claim, Planner, WorkerId};
+use crate::downloader::planner::{Claim, Planner, SavedSegment, WorkerId};
 use crate::downloader::state::{
     meta_file_path, meta_file_path_in, part_file_path, read_exact_at, retry_rename, write_all_at,
     ResumeState,
 };
 use crate::error::{DebridError, Result};
 use crate::models::{
-    AppSettings, CloudDownloadSource, DebridProviderKind, DownloadCompletedEvent, DownloadEvent,
-    DownloadStatus, DownloadTask, DownloadsSnapshot, SegmentProgress,
+    AppSettings, CloudDownloadSource, CloudItem, CloudItemKind, DebridProviderKind,
+    DownloadCompletedEvent, DownloadEvent, DownloadPriority, DownloadStatus, DownloadTask,
+    DownloadsSnapshot, SegmentProgress,
 };
 use crate::storage::Storage;
 
@@ -74,10 +76,87 @@ pub type LinkRefresher = Arc<
         + Sync,
 >;
 
+/// Async callback used to fetch full cloud item metadata (including individual files) so
+/// non-resumable cloud ZIP streams (e.g. TorBox `zip_link=true`) can be downloaded via
+/// multi-connection resumable individual files and packed into the requested `.zip` locally.
+pub type CloudItemFetcher = Arc<
+    dyn Fn(String, String, CloudItemKind) -> Pin<Box<dyn Future<Output = Result<CloudItem>> + Send>>
+        + Send
+        + Sync,
+>;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ZipStageEntry {
+    index: usize,
+    file_id: String,
+    archive_path: String,
+    stage_name: String,
+    size: u64,
+    completed: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ZipStageManifest {
+    version: u32,
+    entries: Vec<ZipStageEntry>,
+}
+
+fn zip_stage_dir(file_path: &str) -> PathBuf {
+    PathBuf::from(format!("{file_path}.debridzip_stage"))
+}
+
+fn zip_stage_manifest_path(stage_dir: &Path) -> PathBuf {
+    stage_dir.join("manifest.json")
+}
+
+fn load_zip_stage_manifest(stage_dir: &Path) -> Option<ZipStageManifest> {
+    let bytes = std::fs::read(zip_stage_manifest_path(stage_dir)).ok()?;
+    let m: ZipStageManifest = serde_json::from_slice(&bytes).ok()?;
+    if m.version == 1 && !m.entries.is_empty() {
+        Some(m)
+    } else {
+        None
+    }
+}
+
+fn save_zip_stage_manifest(stage_dir: &Path, manifest: &ZipStageManifest) -> std::io::Result<()> {
+    std::fs::create_dir_all(stage_dir)?;
+    let path = zip_stage_manifest_path(stage_dir);
+    let tmp = stage_dir.join("manifest.json.tmp");
+    let json = serde_json::to_vec_pretty(manifest).map_err(std::io::Error::other)?;
+    {
+        let mut f = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&tmp)?;
+        f.write_all(&json)?;
+        f.sync_all()?;
+    }
+    if let Err(e) = retry_rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+async fn remove_dir_with_retry(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    for _ in 0..4 {
+        if std::fs::remove_dir_all(path).is_ok() || !path.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StopSignal {
     Running,
     Paused,
+    Yielded,
     Cancelled,
 }
 
@@ -95,6 +174,7 @@ struct DownloadInner {
     settings: RwLock<AppSettings>,
     client: Client,
     link_refresher: Option<LinkRefresher>,
+    cloud_item_fetcher: std::sync::RwLock<Option<CloudItemFetcher>>,
     /// Optional private directory for `.debridmeta.json` sidecar files (used on Android to
     /// isolate atomic renames from MediaProvider FUSE while `.debridpart` & final files stay
     /// in user-accessible `Download/DebridRelay`).
@@ -103,8 +183,8 @@ struct DownloadInner {
     completed_tx: broadcast::Sender<DownloadCompletedEvent>,
     saved_file_tx: broadcast::Sender<String>,
     speed_limit_kbps: AtomicU64,
-    global_bytes_window: AtomicU64,
-    global_window_start: Mutex<Instant>,
+    speed_limit_tx: watch::Sender<u64>,
+    pacer_next_slot: std::sync::Mutex<Instant>,
     /// Per-task bounded event log timeline (kept separate from `DownloadsSnapshot` so IPC stays tiny on Android).
     task_events: std::sync::Mutex<HashMap<String, VecDeque<DownloadEvent>>>,
     network_watcher_active: AtomicBool,
@@ -137,7 +217,15 @@ impl DownloadManager {
             let _ = std::fs::create_dir_all(dir);
         }
         storage.normalize_interrupted_downloads()?;
-        let existing = storage.list_downloads()?;
+        let mut existing = storage.list_downloads()?;
+        // Ensure legacy rows with queue_order == 0 get stable sequential queue_order values
+        if existing.iter().filter(|t| t.queue_order == 0).count() > 1 {
+            existing.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+            for (idx, t) in existing.iter_mut().enumerate() {
+                t.queue_order = (idx as i64) + 1;
+                let _ = storage.upsert_download(t);
+            }
+        }
         let mut map = HashMap::new();
 
         for mut task in existing {
@@ -198,6 +286,44 @@ impl DownloadManager {
                             let _ = storage.upsert_download(&task);
                         }
                     }
+                } else {
+                    // Reconcile resumable Cloud ZIP assembly staging progress on startup
+                    let stage_dir = zip_stage_dir(&task.file_path);
+                    if let Some(manifest) = load_zip_stage_manifest(&stage_dir) {
+                        let total_sz: u64 = manifest.entries.iter().map(|e| e.size).sum();
+                        let mut done_sz = 0u64;
+                        for entry in &manifest.entries {
+                            let ef = stage_dir.join(&entry.stage_name);
+                            if entry.completed
+                                && std::fs::metadata(&ef)
+                                    .map(|m| m.len() == entry.size)
+                                    .unwrap_or(false)
+                            {
+                                done_sz = done_sz.saturating_add(entry.size);
+                            } else {
+                                let ef_str = ef.to_string_lossy().to_string();
+                                let em = meta_file_path_in(state_dir.as_deref(), &ef_str);
+                                let ep = part_file_path(&ef_str);
+                                if let Some(st) = ResumeState::load(&em)
+                                    .or_else(|| ResumeState::load(&meta_file_path(&ef_str)))
+                                {
+                                    if ep.exists()
+                                        && std::fs::metadata(&ep)
+                                            .map(|m| m.len() == st.size)
+                                            .unwrap_or(false)
+                                    {
+                                        done_sz = done_sz.saturating_add(st.downloaded());
+                                    }
+                                }
+                            }
+                        }
+                        if total_sz > 0 {
+                            task.total_bytes = total_sz;
+                            task.downloaded_bytes = done_sz.min(total_sz);
+                            task.supports_range = true;
+                            let _ = storage.upsert_download(&task);
+                        }
+                    }
                 }
             }
             map.insert(task.id.clone(), task);
@@ -207,6 +333,7 @@ impl DownloadManager {
         let (completed_tx, _) = broadcast::channel(64);
         let (saved_file_tx, _) = broadcast::channel(64);
         let initial_limit = settings.speed_limit_kbps;
+        let (speed_limit_tx, _) = watch::channel(initial_limit);
         let runs_dir = state_dir
             .as_ref()
             .and_then(|d| d.parent().map(|p| p.join("hatchzip-runs")))
@@ -219,13 +346,14 @@ impl DownloadManager {
             settings: RwLock::new(settings),
             client,
             link_refresher,
+            cloud_item_fetcher: std::sync::RwLock::new(None),
             state_dir,
             events_tx,
             completed_tx,
             saved_file_tx,
             speed_limit_kbps: AtomicU64::new(initial_limit),
-            global_bytes_window: AtomicU64::new(0),
-            global_window_start: Mutex::new(Instant::now()),
+            speed_limit_tx,
+            pacer_next_slot: std::sync::Mutex::new(Instant::now()),
             task_events: std::sync::Mutex::new(HashMap::new()),
             network_watcher_active: AtomicBool::new(false),
             runs_dir: std::sync::RwLock::new(runs_dir),
@@ -255,6 +383,20 @@ impl DownloadManager {
         if let Ok(mut g) = self.inner.runs_dir.write() {
             *g = dir;
         }
+    }
+
+    pub fn set_cloud_item_fetcher(&self, fetcher: CloudItemFetcher) {
+        if let Ok(mut g) = self.inner.cloud_item_fetcher.write() {
+            *g = Some(fetcher);
+        }
+    }
+
+    fn get_cloud_item_fetcher(&self) -> Option<CloudItemFetcher> {
+        self.inner
+            .cloud_item_fetcher
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
     }
 
     pub fn record_event(&self, task_id: &str, level: &str, message: impl Into<String>) {
@@ -290,11 +432,19 @@ impl DownloadManager {
     }
 
     pub async fn update_settings(&self, settings: AppSettings) {
-        self.inner
+        let new_limit = settings.speed_limit_kbps;
+        let prev_limit = self
+            .inner
             .speed_limit_kbps
-            .store(settings.speed_limit_kbps, Ordering::Relaxed);
+            .swap(new_limit, Ordering::Relaxed);
+        if prev_limit != new_limit {
+            if let Ok(mut slot) = self.inner.pacer_next_slot.lock() {
+                *slot = Instant::now();
+            }
+            let _ = self.inner.speed_limit_tx.send(new_limit);
+        }
         *self.inner.settings.write().await = settings;
-        self.schedule_queued().await;
+        self.enforce_concurrency_and_order().await;
     }
 
     pub async fn snapshot(&self) -> DownloadsSnapshot {
@@ -304,8 +454,8 @@ impl DownloadManager {
             match s {
                 DownloadStatus::Downloading => 0,
                 DownloadStatus::Starting => 1,
-                DownloadStatus::Paused => 2,
-                DownloadStatus::Queued => 3,
+                DownloadStatus::Queued => 2,
+                DownloadStatus::Paused => 3,
                 DownloadStatus::Failed | DownloadStatus::Cancelled => 4,
                 DownloadStatus::Completed => 5,
             }
@@ -317,13 +467,22 @@ impl DownloadManager {
                 return ra.cmp(&rb);
             }
             match a.status {
-                DownloadStatus::Queued => a.created_at.cmp(&b.created_at),
+                DownloadStatus::Downloading
+                | DownloadStatus::Starting
+                | DownloadStatus::Queued
+                | DownloadStatus::Paused => a
+                    .queue_order
+                    .cmp(&b.queue_order)
+                    .then_with(|| a.created_at.cmp(&b.created_at)),
                 DownloadStatus::Completed => {
                     let ca = a.completed_at.as_deref().unwrap_or(&a.created_at);
                     let cb = b.completed_at.as_deref().unwrap_or(&b.created_at);
                     cb.cmp(ca)
                 }
-                _ => b.created_at.cmp(&a.created_at),
+                _ => a
+                    .queue_order
+                    .cmp(&b.queue_order)
+                    .then_with(|| b.created_at.cmp(&a.created_at)),
             }
         });
 
@@ -411,6 +570,16 @@ impl DownloadManager {
             .unwrap_or(settings.connections_per_download)
             .clamp(1, 32);
 
+        let next_order = {
+            let tasks = self.inner.tasks.read().await;
+            tasks
+                .values()
+                .map(|t| t.queue_order)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1)
+        };
+
         let remote_host = crate::diagnostics::url_host_only(&trimmed_url);
         let task = DownloadTask {
             id: Uuid::new_v4().to_string(),
@@ -423,6 +592,8 @@ impl DownloadManager {
             speed_bytes_per_sec: 0,
             eta_seconds: None,
             status: DownloadStatus::Queued,
+            priority: DownloadPriority::Normal,
+            queue_order: next_order,
             error: None,
             connections,
             supports_range: false,
@@ -653,29 +824,186 @@ impl DownloadManager {
         Ok(count)
     }
 
-    /// Moves a queued download to the very front of the queue ("Up Next").
-    pub async fn move_to_top(&self, id: &str) -> Result<()> {
+    /// Steam-style queue reorder: persists the exact drag-and-drop order of download tasks,
+    /// optionally activates (queues/resumes) items dropped into the active/up-next zones, and
+    /// immediately enforces concurrency & order (cleanly yielding displaced active downloads
+    /// back into `Queued` with progress saved!).
+    pub async fn reorder(
+        &self,
+        ordered_ids: Vec<String>,
+        activate_ids: Vec<String>,
+    ) -> Result<()> {
+        let activate_set: HashSet<String> = activate_ids.into_iter().collect();
         {
             let mut tasks = self.inner.tasks.write().await;
-            let earliest = tasks
-                .values()
-                .filter(|t| t.status == DownloadStatus::Queued && t.id != id)
-                .filter_map(|t| chrono::DateTime::parse_from_rfc3339(&t.created_at).ok())
-                .map(|dt| dt.with_timezone(&Utc))
-                .min();
+            let mut next_order = 1i64;
+            let mut seen = HashSet::new();
 
-            if let Some(target) = tasks.get_mut(id) {
-                if target.status == DownloadStatus::Queued {
-                    let base = earliest.unwrap_or_else(Utc::now);
-                    let bumped = base - chrono::Duration::seconds(1);
-                    target.created_at = bumped.to_rfc3339();
-                    let _ = self.inner.storage.upsert_download(target);
+            for id in &ordered_ids {
+                if let Some(t) = tasks.get_mut(id) {
+                    t.queue_order = next_order;
+                    next_order += 1;
+                    seen.insert(id.clone());
+                    if activate_set.contains(id)
+                        && matches!(
+                            t.status,
+                            DownloadStatus::Paused
+                                | DownloadStatus::Failed
+                                | DownloadStatus::Cancelled
+                        )
+                    {
+                        t.status = DownloadStatus::Queued;
+                        t.waiting_for_network = false;
+                        t.error = None;
+                        t.speed_bytes_per_sec = 0;
+                        t.eta_seconds = None;
+                    }
+                    let _ = self.inner.storage.upsert_download(t);
                 }
+            }
+
+            // Preserve relative order of any remaining tasks not explicitly listed
+            let mut rest: Vec<(String, i64, String)> = tasks
+                .values()
+                .filter(|t| !seen.contains(&t.id))
+                .map(|t| (t.id.clone(), t.queue_order, t.created_at.clone()))
+                .collect();
+            rest.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
+            for (id, _, _) in rest {
+                if let Some(t) = tasks.get_mut(&id) {
+                    t.queue_order = next_order;
+                    next_order += 1;
+                    let _ = self.inner.storage.upsert_download(t);
+                }
+            }
+        }
+
+        self.enforce_concurrency_and_order().await;
+        Ok(())
+    }
+
+    /// Ensures only the top `max_concurrent_downloads` active/queued tasks (by `queue_order`)
+    /// are actively running. Any running task pushed below that cutoff is cleanly yielded back
+    /// to `Queued` with its exact byte progress flushed to disk, then higher-order queued tasks
+    /// start immediately!
+    pub async fn enforce_concurrency_and_order(&self) {
+        let max_concurrent = self
+            .inner
+            .settings
+            .read()
+            .await
+            .max_concurrent_downloads
+            .clamp(1, 10);
+
+        let yield_waiters: Vec<watch::Receiver<bool>> = {
+            let mut tasks = self.inner.tasks.write().await;
+            let controls = self.inner.controls.lock().await;
+
+            let mut candidates: Vec<(String, i64, String)> = tasks
+                .values()
+                .filter(|t| {
+                    matches!(
+                        t.status,
+                        DownloadStatus::Downloading
+                            | DownloadStatus::Starting
+                            | DownloadStatus::Queued
+                    )
+                })
+                .map(|t| (t.id.clone(), t.queue_order, t.created_at.clone()))
+                .collect();
+            candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
+
+            let desired_active: HashSet<String> = candidates
+                .into_iter()
+                .take(max_concurrent)
+                .map(|(id, _, _)| id)
+                .collect();
+
+            let mut waiters = Vec::new();
+            for (id, ctrl) in controls.iter() {
+                if !desired_active.contains(id) && *ctrl.stop_tx.borrow() == StopSignal::Running {
+                    if let Some(t) = tasks.get_mut(id) {
+                        if matches!(
+                            t.status,
+                            DownloadStatus::Downloading | DownloadStatus::Starting
+                        ) {
+                            t.status = DownloadStatus::Queued;
+                            t.speed_bytes_per_sec = 0;
+                            t.eta_seconds = None;
+                            let _ = self.inner.storage.upsert_download(t);
+                            self.record_event(
+                                id,
+                                "INFO",
+                                "Yielded active slot to higher-priority item (progress saved)",
+                            );
+                        }
+                    }
+                    let _ = ctrl.stop_tx.send(StopSignal::Yielded);
+                    waiters.push(ctrl.done_rx.clone());
+                }
+            }
+            waiters
+        };
+
+        self.emit_snapshot().await;
+
+        if !yield_waiters.is_empty() {
+            join_all(
+                yield_waiters
+                    .into_iter()
+                    .map(|rx| wait_settled(rx, Duration::from_secs(8))),
+            )
+            .await;
+        }
+
+        self.emit_snapshot().await;
+        self.schedule_queued().await;
+    }
+
+    /// Updates a download task's queue priority (`High`, `Normal`, `Low`) and persists it.
+    pub async fn set_priority(&self, id: &str, priority: DownloadPriority) -> Result<()> {
+        {
+            let mut tasks = self.inner.tasks.write().await;
+            if let Some(target) = tasks.get_mut(id) {
+                target.priority = priority;
+                let _ = self.inner.storage.upsert_download(target);
             } else {
                 return Err(DebridError::NotFound(format!("Download {id}")));
             }
         }
+        self.record_event(id, "INFO", format!("Priority set to {}", priority.as_str()));
         self.emit_snapshot().await;
+        self.schedule_queued().await;
+        Ok(())
+    }
+
+    /// Moves a queued download to the very front of the queue ("Up Next" / Download Now).
+    pub async fn move_to_top(&self, id: &str) -> Result<()> {
+        {
+            let mut tasks = self.inner.tasks.write().await;
+            let min_order = tasks
+                .values()
+                .filter(|t| t.id != id)
+                .map(|t| t.queue_order)
+                .min()
+                .unwrap_or(1);
+
+            if let Some(target) = tasks.get_mut(id) {
+                target.queue_order = min_order.saturating_sub(1);
+                if matches!(
+                    target.status,
+                    DownloadStatus::Paused | DownloadStatus::Failed | DownloadStatus::Cancelled
+                ) {
+                    target.status = DownloadStatus::Queued;
+                    target.waiting_for_network = false;
+                    target.error = None;
+                }
+                let _ = self.inner.storage.upsert_download(target);
+            } else {
+                return Err(DebridError::NotFound(format!("Download {id}")));
+            }
+        }
+        self.enforce_concurrency_and_order().await;
         Ok(())
     }
 
@@ -712,6 +1040,7 @@ impl DownloadManager {
         if self.inner.state_dir.is_some() {
             remove_file_with_retry(&meta_file_path(&file_path)).await;
         }
+        remove_dir_with_retry(&zip_stage_dir(&file_path)).await;
 
         self.emit_snapshot().await;
         self.schedule_queued().await;
@@ -745,6 +1074,7 @@ impl DownloadManager {
             if self.inner.state_dir.is_some() {
                 remove_file_with_retry(&meta_file_path(path_str)).await;
             }
+            remove_dir_with_retry(&zip_stage_dir(path_str)).await;
 
             if delete_file {
                 let p = Path::new(path_str);
@@ -991,7 +1321,11 @@ impl DownloadManager {
                     .values()
                     .filter(|t| t.status == DownloadStatus::Queued && !controls.contains_key(&t.id))
                     .collect();
-                queued.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+                queued.sort_by(|a, b| {
+                    a.queue_order
+                        .cmp(&b.queue_order)
+                        .then_with(|| a.created_at.cmp(&b.created_at))
+                });
                 queued
                     .into_iter()
                     .take(slots)
@@ -1126,9 +1460,40 @@ impl DownloadManager {
         let meta_path = self.meta_path_for(&task.file_path);
         let legacy_meta_path = meta_file_path(&task.file_path);
         let final_path = PathBuf::from(&task.file_path);
+        let stage_dir = zip_stage_dir(&task.file_path);
 
         if let Some(parent) = part_path.parent() {
             std::fs::create_dir_all(parent)?;
+        }
+
+        // =========================================================================
+        // STEP 0: RESUMABLE CLOUD ZIP ASSEMBLY (if already staged OR TorBox zip=true)
+        // =========================================================================
+        if load_zip_stage_manifest(&stage_dir).is_some() {
+            return self
+                .execute_cloud_zip_assembly(task_id, &mut task, &stage_dir, &part_path, &final_path, stop_rx)
+                .await;
+        }
+        if task.cloud_source.as_ref().is_some_and(|s| s.zip)
+            && task.source_provider == Some(DebridProviderKind::TorBox)
+            && self.get_cloud_item_fetcher().is_some()
+            && self.inner.link_refresher.is_some()
+        {
+            if self
+                .try_prepare_cloud_zip_stage(task_id, &task, &stage_dir)
+                .await
+            {
+                return self
+                    .execute_cloud_zip_assembly(
+                        task_id,
+                        &mut task,
+                        &stage_dir,
+                        &part_path,
+                        &final_path,
+                        stop_rx,
+                    )
+                    .await;
+            }
         }
 
         // =========================================================================
@@ -1300,15 +1665,57 @@ impl DownloadManager {
         let meta_path = self.meta_path_for(&task.file_path);
         let final_path = PathBuf::from(&task.file_path);
 
+        // If a cloud ZIP link (any provider!) does NOT support HTTP Range, automatically switch
+        // to resumable multi-connection individual-file download + local ZIP packing so pausing
+        // NEVER restarts from 0%!
+        if !probe.supports_range
+            && task.cloud_source.as_ref().is_some_and(|s| s.zip)
+            && self.get_cloud_item_fetcher().is_some()
+            && self.inner.link_refresher.is_some()
+        {
+            let stage_dir = zip_stage_dir(&task.file_path);
+            if self
+                .try_prepare_cloud_zip_stage(task_id, &task, &stage_dir)
+                .await
+            {
+                return self
+                    .execute_cloud_zip_assembly(
+                        task_id,
+                        &mut task,
+                        &stage_dir,
+                        &part_path,
+                        &final_path,
+                        stop_rx,
+                    )
+                    .await;
+            }
+        }
+
         let prev_downloaded = task.downloaded_bytes;
         let can_resume_single_stream = probe.supports_range
             && probe.total_bytes == 0
             && prev_downloaded > 0
             && part_path.exists();
+        // Recover orphan `.debridpart` when a Range-capable server previously lacked Content-Length
+        // or when `.debridmeta.json` was missing: resume from existing prefix & verify 64-byte overlap!
+        let orphan_prefix_resume = if probe.supports_range
+            && probe.total_bytes > 0
+            && prev_downloaded > 0
+            && part_path.exists()
+        {
+            std::fs::metadata(&part_path)
+                .ok()
+                .map(|m| m.len().min(prev_downloaded))
+                .filter(|&len| len > 0 && len <= probe.total_bytes)
+        } else {
+            None
+        };
 
         task.total_bytes = probe.total_bytes;
         task.supports_range = probe.supports_range;
-        task.downloaded_bytes = if can_resume_single_stream {
+        task.downloaded_bytes = if let Some(prefix) = orphan_prefix_resume {
+            prefix
+        } else if can_resume_single_stream {
             std::fs::metadata(&part_path)
                 .map(|m| m.len().min(prev_downloaded))
                 .unwrap_or(0)
@@ -1345,7 +1752,12 @@ impl DownloadManager {
         }
 
         if probe.total_bytes > 0 {
-            if let Err(msg) = disk::check_space(Path::new(&task.save_dir), probe.total_bytes, 0) {
+            let allocated = if orphan_prefix_resume.is_some() {
+                disk::allocated_file_bytes(&part_path)
+            } else {
+                0
+            };
+            if let Err(msg) = disk::check_space(Path::new(&task.save_dir), probe.total_bytes, allocated) {
                 self.record_event(task_id, "ERROR", msg.clone());
                 return Err(DebridError::Other(msg));
             }
@@ -1361,23 +1773,57 @@ impl DownloadManager {
                 1
             };
 
-            let file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&part_path)?;
-            // CRITICAL (MDM sparse.rs): mark large part files sparse BEFORE `set_len` so writing
-            // segments 1..N at multi-GB offsets doesn't force Windows NTFS to zero-fill gigabytes!
-            if probe.total_bytes >= sparse::MIN_SIZE {
-                if sparse::set(&file, true) {
-                    task.is_sparse = true;
-                    self.record_event(task_id, "INFO", "NTFS sparse allocation enabled");
+            let (file, mut planner) = if let Some(prefix) = orphan_prefix_resume {
+                let f = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&part_path)?;
+                if probe.total_bytes >= sparse::MIN_SIZE && !sparse::is_sparse(&f) {
+                    if sparse::set(&f, true) {
+                        task.is_sparse = true;
+                    }
                 }
-            }
-            file.set_len(probe.total_bytes)?;
-
-            let mut planner = Planner::new(probe.total_bytes, MIN_SEGMENT_SIZE);
+                if f.metadata()?.len() < probe.total_bytes {
+                    f.set_len(probe.total_bytes)?;
+                }
+                let p = Planner::resume(
+                    probe.total_bytes,
+                    MIN_SEGMENT_SIZE,
+                    &[SavedSegment {
+                        start: 0,
+                        cursor: prefix,
+                        end: probe.total_bytes,
+                    }],
+                )
+                .unwrap_or_else(|_| Planner::new(probe.total_bytes, MIN_SEGMENT_SIZE));
+                self.record_event(
+                    task_id,
+                    "INFO",
+                    format!(
+                        "Recovered partial file at {} / {} (64B overlap check)",
+                        fmt_bytes_brief(prefix),
+                        fmt_bytes_brief(probe.total_bytes)
+                    ),
+                );
+                (f, p)
+            } else {
+                let f = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(&part_path)?;
+                // CRITICAL (MDM sparse.rs): mark large part files sparse BEFORE `set_len` so writing
+                // segments 1..N at multi-GB offsets doesn't force Windows NTFS to zero-fill gigabytes!
+                if probe.total_bytes >= sparse::MIN_SIZE {
+                    if sparse::set(&f, true) {
+                        task.is_sparse = true;
+                        self.record_event(task_id, "INFO", "NTFS sparse allocation enabled");
+                    }
+                }
+                f.set_len(probe.total_bytes)?;
+                (f, Planner::new(probe.total_bytes, MIN_SEGMENT_SIZE))
+            };
             planner.spread(seg_count);
 
             let saved = ResumeState::new(
@@ -1485,6 +1931,17 @@ impl DownloadManager {
                 let mut tasks = self.inner.tasks.write().await;
                 if let Some(t) = tasks.get_mut(task_id) {
                     t.status = DownloadStatus::Paused;
+                    t.speed_bytes_per_sec = 0;
+                    t.eta_seconds = None;
+                    let _ = self.inner.storage.upsert_download(t);
+                }
+                return Ok(());
+            }
+            StopSignal::Yielded => {
+                drop(completed_file);
+                let mut tasks = self.inner.tasks.write().await;
+                if let Some(t) = tasks.get_mut(task_id) {
+                    t.status = DownloadStatus::Queued;
                     t.speed_bytes_per_sec = 0;
                     t.eta_seconds = None;
                     let _ = self.inner.storage.upsert_download(t);
@@ -1722,6 +2179,569 @@ impl DownloadManager {
         }
     }
 
+    async fn try_prepare_cloud_zip_stage(
+        &self,
+        task_id: &str,
+        task: &DownloadTask,
+        stage_dir: &Path,
+    ) -> bool {
+        let Some(ref src) = task.cloud_source else {
+            return false;
+        };
+        let Some(fetcher) = self.get_cloud_item_fetcher() else {
+            return false;
+        };
+        let Ok(item) = fetcher(src.account_id.clone(), src.item_id.clone(), src.kind).await else {
+            return false;
+        };
+        if item.files.is_empty() {
+            return false;
+        }
+        let mut used_paths: HashSet<String> = HashSet::new();
+        let mut entries = Vec::with_capacity(item.files.len());
+        for (idx, f) in item.files.iter().enumerate() {
+            let rel_raw = if f.name.trim().is_empty() {
+                f.short_name.as_str()
+            } else {
+                f.name.as_str()
+            };
+            let base_archive_path = crate::remote_zip::sanitize_entry_rel_path(rel_raw)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| sanitize_filename(&f.short_name));
+            let mut archive_path = base_archive_path.clone();
+            let mut dup = 1usize;
+            while !used_paths.insert(archive_path.to_ascii_lowercase()) {
+                archive_path = format!("{idx}_{dup}_{base_archive_path}");
+                dup += 1;
+            }
+            let safe_leaf = sanitize_filename(&f.short_name);
+            let stage_name = format!("{idx:04}_{safe_leaf}");
+            entries.push(ZipStageEntry {
+                index: idx,
+                file_id: f.id.clone(),
+                archive_path,
+                stage_name,
+                size: f.size,
+                completed: false,
+            });
+        }
+        let manifest = ZipStageManifest {
+            version: 1,
+            entries,
+        };
+        if let Err(e) = save_zip_stage_manifest(stage_dir, &manifest) {
+            self.record_event(
+                task_id,
+                "WARN",
+                format!("Could not prepare resumable ZIP stage: {e}"),
+            );
+            return false;
+        }
+        true
+    }
+
+    /// Downloads every member file of a cloud torrent/web-download using the full multi-connection
+    /// HTTP 206 Range engine (with exact byte-level pause/resume & GCRA speed limiting) into
+    /// `<file_path>.debridzip_stage/`, then packs all files locally into a ZIP64 archive.
+    async fn execute_cloud_zip_assembly(
+        &self,
+        task_id: &str,
+        task: &mut DownloadTask,
+        stage_dir: &Path,
+        part_path: &Path,
+        final_path: &Path,
+        stop_rx: watch::Receiver<StopSignal>,
+    ) -> Result<()> {
+        let cloud_src = task
+            .cloud_source
+            .clone()
+            .ok_or_else(|| DebridError::Other("Missing cloud source for resumable ZIP".into()))?;
+        let refresher = self
+            .inner
+            .link_refresher
+            .clone()
+            .ok_or_else(|| DebridError::Other("Missing link refresher for resumable ZIP".into()))?;
+
+        let mut manifest = load_zip_stage_manifest(stage_dir)
+            .ok_or_else(|| DebridError::Other("Missing resumable ZIP stage manifest".into()))?;
+
+        // Reconcile already-completed member files & partial sidecars before resuming
+        let mut completed_bytes = 0u64;
+        let mut partial_bytes = 0u64;
+        for entry in &mut manifest.entries {
+            let entry_final = stage_dir.join(&entry.stage_name);
+            if entry_final.exists() {
+                if let Ok(meta) = std::fs::metadata(&entry_final) {
+                    if (entry.size == 0 && entry.completed)
+                        || (entry.size > 0 && meta.len() == entry.size)
+                    {
+                        entry.completed = true;
+                        completed_bytes = completed_bytes.saturating_add(entry.size);
+                        continue;
+                    }
+                }
+            }
+            entry.completed = false;
+            let ef_str = entry_final.to_string_lossy().to_string();
+            let em = self.meta_path_for(&ef_str);
+            let ep = part_file_path(&ef_str);
+            if let Some(st) =
+                ResumeState::load(&em).or_else(|| ResumeState::load(&meta_file_path(&ef_str)))
+            {
+                if ep.exists()
+                    && std::fs::metadata(&ep)
+                        .map(|m| m.len() == st.size)
+                        .unwrap_or(false)
+                {
+                    partial_bytes = partial_bytes.saturating_add(st.downloaded());
+                }
+            }
+        }
+        let _ = save_zip_stage_manifest(stage_dir, &manifest);
+
+        let mut overall_total: u64 = manifest.entries.iter().map(|e| e.size).sum();
+        let initial_done = completed_bytes.saturating_add(partial_bytes);
+
+        task.total_bytes = overall_total;
+        task.downloaded_bytes = if overall_total > 0 {
+            initial_done.min(overall_total)
+        } else {
+            initial_done
+        };
+        task.supports_range = true;
+        task.waiting_for_network = false;
+        task.status = DownloadStatus::Downloading;
+        task.error = None;
+        {
+            let mut map = self.inner.tasks.write().await;
+            map.insert(task_id.to_string(), task.clone());
+        }
+        self.inner.storage.upsert_download(task)?;
+        self.record_event(
+            task_id,
+            "INFO",
+            format!(
+                "Resumable ZIP bundle ({} files, {}) • resumed at {}",
+                manifest.entries.len(),
+                fmt_bytes_brief(overall_total),
+                fmt_bytes_brief(task.downloaded_bytes)
+            ),
+        );
+        self.emit_snapshot().await;
+
+        let total_entries = manifest.entries.len();
+        for idx in 0..total_entries {
+            if *stop_rx.borrow() != StopSignal::Running {
+                break;
+            }
+            if manifest.entries[idx].completed {
+                continue;
+            }
+
+            let base_offset: u64 = manifest
+                .entries
+                .iter()
+                .filter(|e| e.completed)
+                .map(|e| e.size)
+                .sum();
+
+            let entry = manifest.entries[idx].clone();
+            let entry_final = stage_dir.join(&entry.stage_name);
+            let entry_final_str = entry_final.to_string_lossy().to_string();
+            let entry_part = part_file_path(&entry_final_str);
+            let entry_meta = self.meta_path_for(&entry_final_str);
+            let entry_legacy_meta = meta_file_path(&entry_final_str);
+
+            let member_source = CloudDownloadSource {
+                account_id: cloud_src.account_id.clone(),
+                item_id: cloud_src.item_id.clone(),
+                file_id: Some(entry.file_id.clone()),
+                kind: cloud_src.kind,
+                zip: false,
+            };
+
+            // Check if this member already has a valid crash-safe `.debridmeta.json` + `.debridpart`
+            let existing_saved = ResumeState::load(&entry_meta).or_else(|| {
+                (entry_meta != entry_legacy_meta)
+                    .then(|| ResumeState::load(&entry_legacy_meta))
+                    .flatten()
+            });
+
+            let (member_saved, member_planner, member_file, member_size) =
+                if let Some(saved) = existing_saved.filter(|s| {
+                    entry_part.exists()
+                        && std::fs::metadata(&entry_part)
+                            .map(|m| m.len() == s.size)
+                            .unwrap_or(false)
+                }) {
+                    let mut p = Planner::resume(saved.size, MIN_SEGMENT_SIZE, &saved.segments)
+                        .map_err(|_| {
+                            DebridError::Other("Saved ZIP member segments inconsistent".into())
+                        })?;
+                    let desired_conns = task.connections.clamp(1, 32);
+                    if saved.size >= MIN_SEGMENT_SIZE && desired_conns > 1 {
+                        p.spread(desired_conns);
+                    }
+                    let f = OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(&entry_part)?;
+                    if saved.size > 0 && manifest.entries[idx].size != saved.size {
+                        manifest.entries[idx].size = saved.size;
+                        overall_total = manifest.entries.iter().map(|e| e.size).sum();
+                        let _ = save_zip_stage_manifest(stage_dir, &manifest);
+                    }
+                    let sz = saved.size;
+                    (saved, p, f, sz)
+                } else {
+                    let fresh_url = refresher(member_source.clone()).await?;
+                    if *stop_rx.borrow() != StopSignal::Running {
+                        break;
+                    }
+                    let probe = self
+                        .probe_url(&fresh_url, &stop_rx)
+                        .await
+                        .map_err(ProbeError::into_debrid)?;
+                    if *stop_rx.borrow() != StopSignal::Running {
+                        break;
+                    }
+
+                    let actual_size = if probe.total_bytes > 0 {
+                        probe.total_bytes
+                    } else {
+                        entry.size
+                    };
+                    if actual_size != manifest.entries[idx].size {
+                        manifest.entries[idx].size = actual_size;
+                        overall_total = manifest.entries.iter().map(|e| e.size).sum();
+                        let _ = save_zip_stage_manifest(stage_dir, &manifest);
+                        let mut map = self.inner.tasks.write().await;
+                        if let Some(t) = map.get_mut(task_id) {
+                            t.total_bytes = overall_total;
+                            let _ = self.inner.storage.upsert_download(t);
+                        }
+                    }
+
+                    if actual_size == 0 {
+                        let _ = File::create(&entry_final)?;
+                        manifest.entries[idx].completed = true;
+                        let _ = save_zip_stage_manifest(stage_dir, &manifest);
+                        continue;
+                    }
+
+                    if !probe.supports_range {
+                        // Rare fallback: individual member didn't support Range; stream straight to stage file
+                        self.stream_zip_member_direct(
+                            task_id,
+                            &probe.final_url,
+                            &entry_part,
+                            base_offset,
+                            overall_total,
+                            stop_rx.clone(),
+                        )
+                        .await?;
+                        if *stop_rx.borrow() != StopSignal::Running {
+                            break;
+                        }
+                        if entry_final.exists() {
+                            let _ = std::fs::remove_file(&entry_final);
+                        }
+                        let ep_c = entry_part.clone();
+                        let ef_c = entry_final.clone();
+                        tokio::task::spawn_blocking(move || retry_rename(&ep_c, &ef_c))
+                            .await
+                            .map_err(|e| DebridError::Other(format!("Rename failed: {e}")))??;
+                        manifest.entries[idx].completed = true;
+                        let _ = save_zip_stage_manifest(stage_dir, &manifest);
+                        continue;
+                    }
+
+                    let seg_count = if actual_size >= MIN_SEGMENT_SIZE && task.connections > 1 {
+                        let max_by_size = (actual_size / MIN_SEGMENT_SIZE).max(1) as usize;
+                        task.connections.min(max_by_size).max(1)
+                    } else {
+                        1
+                    };
+
+                    let f = OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .open(&entry_part)?;
+                    if actual_size >= sparse::MIN_SIZE {
+                        sparse::set(&f, true);
+                    }
+                    f.set_len(actual_size)?;
+
+                    let mut p = Planner::new(actual_size, MIN_SEGMENT_SIZE);
+                    p.spread(seg_count);
+                    let st = ResumeState::new(
+                        fresh_url,
+                        probe.final_url.clone(),
+                        entry_final.clone(),
+                        actual_size,
+                        probe.etag.clone(),
+                        probe.last_modified.clone(),
+                        p.save(),
+                    );
+                    st.write_atomic(&entry_meta)?;
+                    (st, p, f, actual_size)
+                };
+
+            let member_done = if member_planner.is_complete() {
+                Some((Some(member_file), member_size))
+            } else {
+                let mut member_task_view = task.clone();
+                member_task_view.url = member_saved.url.clone();
+                member_task_view.cloud_source = Some(member_source);
+                self.run_planned_with_offset(
+                    task_id,
+                    &member_task_view,
+                    member_saved,
+                    member_planner,
+                    Arc::new(member_file),
+                    &entry_part,
+                    &entry_meta,
+                    base_offset,
+                    overall_total,
+                    stop_rx.clone(),
+                )
+                .await?
+            };
+
+            if *stop_rx.borrow() != StopSignal::Running {
+                break;
+            }
+
+            if let Some((Some(f), sz)) = member_done {
+                let ep_c = entry_part.clone();
+                let ef_c = entry_final.clone();
+                let em_c = entry_meta.clone();
+                tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+                    f.set_len(sz)?;
+                    if sz >= sparse::MIN_SIZE {
+                        sparse::set(&f, false);
+                    }
+                    f.sync_all()?;
+                    drop(f);
+                    if ef_c.exists() {
+                        let _ = std::fs::remove_file(&ef_c);
+                    }
+                    retry_rename(&ep_c, &ef_c)?;
+                    let _ = std::fs::remove_file(&em_c);
+                    Ok(())
+                })
+                .await
+                .map_err(|e| DebridError::Other(format!("Stage finalize panicked: {e}")))??;
+
+                manifest.entries[idx].completed = true;
+                manifest.entries[idx].size = sz;
+                save_zip_stage_manifest(stage_dir, &manifest)?;
+            }
+        }
+
+        // Check stop signal before packing (copy out of watch::Ref before any `.await`)
+        let stop_sig = *stop_rx.borrow();
+        match stop_sig {
+            StopSignal::Cancelled => {
+                remove_file_with_retry(part_path).await;
+                remove_dir_with_retry(stage_dir).await;
+                return Ok(());
+            }
+            StopSignal::Paused => {
+                let mut tasks = self.inner.tasks.write().await;
+                if let Some(t) = tasks.get_mut(task_id) {
+                    t.status = DownloadStatus::Paused;
+                    t.speed_bytes_per_sec = 0;
+                    t.eta_seconds = None;
+                    let _ = self.inner.storage.upsert_download(t);
+                }
+                return Ok(());
+            }
+            StopSignal::Yielded => {
+                let mut tasks = self.inner.tasks.write().await;
+                if let Some(t) = tasks.get_mut(task_id) {
+                    t.status = DownloadStatus::Queued;
+                    t.speed_bytes_per_sec = 0;
+                    t.eta_seconds = None;
+                    let _ = self.inner.storage.upsert_download(t);
+                }
+                return Ok(());
+            }
+            StopSignal::Running => {}
+        }
+
+        // All member files are durably on disk — pack locally into a ZIP64 archive (Store mode)!
+        self.record_event(
+            task_id,
+            "INFO",
+            format!("Packing {} files into ZIP archive...", manifest.entries.len()),
+        );
+        let stage_dir_c = stage_dir.to_path_buf();
+        let part_path_c = part_path.to_path_buf();
+        let final_path_c = final_path.to_path_buf();
+        let entries_c = manifest.entries.clone();
+        let stop_rx_pack = stop_rx.clone();
+
+        let packed_size = tokio::task::spawn_blocking(move || -> Result<Option<u64>> {
+            let out_f = File::create(&part_path_c)?;
+            let mut zw = zip::ZipWriter::new(BufWriter::with_capacity(256 * 1024, out_f));
+            let mut buf = vec![0u8; 64 * 1024];
+
+            for entry in &entries_c {
+                if *stop_rx_pack.borrow() != StopSignal::Running {
+                    drop(zw);
+                    let _ = std::fs::remove_file(&part_path_c);
+                    return Ok(None);
+                }
+                let src_path = stage_dir_c.join(&entry.stage_name);
+                let file_len = std::fs::metadata(&src_path).map(|m| m.len()).unwrap_or(0);
+                let opts = zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored)
+                    .large_file(file_len >= 0xFFFF_FFFF);
+                zw.start_file(&entry.archive_path, opts)
+                    .map_err(|e| DebridError::Other(format!("ZIP start_file error: {e}")))?;
+
+                let mut src = File::open(&src_path)?;
+                loop {
+                    if *stop_rx_pack.borrow() != StopSignal::Running {
+                        drop(zw);
+                        let _ = std::fs::remove_file(&part_path_c);
+                        return Ok(None);
+                    }
+                    let n = src.read(&mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    zw.write_all(&buf[..n])?;
+                }
+            }
+
+            let bw = zw
+                .finish()
+                .map_err(|e| DebridError::Other(format!("ZIP finish error: {e}")))?;
+            let f = bw
+                .into_inner()
+                .map_err(|e| DebridError::Other(format!("ZIP flush error: {}", e.error())))?;
+            f.sync_all()?;
+            let final_sz = f.metadata()?.len();
+            drop(f);
+
+            if final_path_c.exists() {
+                let _ = std::fs::remove_file(&final_path_c);
+            }
+            retry_rename(&part_path_c, &final_path_c)?;
+            Ok(Some(final_sz))
+        })
+        .await
+        .map_err(|e| DebridError::Other(format!("ZIP packing task panicked: {e}")))??;
+
+        let Some(final_zip_size) = packed_size else {
+            let sig_after = *stop_rx.borrow();
+            if sig_after == StopSignal::Cancelled {
+                remove_file_with_retry(part_path).await;
+                remove_dir_with_retry(stage_dir).await;
+            } else {
+                let mut tasks = self.inner.tasks.write().await;
+                if let Some(t) = tasks.get_mut(task_id) {
+                    t.status = if sig_after == StopSignal::Yielded {
+                        DownloadStatus::Queued
+                    } else {
+                        DownloadStatus::Paused
+                    };
+                    t.speed_bytes_per_sec = 0;
+                    t.eta_seconds = None;
+                    let _ = self.inner.storage.upsert_download(t);
+                }
+            }
+            return Ok(());
+        };
+
+        remove_dir_with_retry(stage_dir).await;
+        self.mark_completed(task_id, final_zip_size).await;
+        Ok(())
+    }
+
+    async fn stream_zip_member_direct(
+        &self,
+        task_id: &str,
+        url: &str,
+        part_path: &Path,
+        base_offset: u64,
+        overall_total: u64,
+        mut stop_rx: watch::Receiver<StopSignal>,
+    ) -> Result<()> {
+        let req = self
+            .inner
+            .client
+            .get(url)
+            .header(ACCEPT_ENCODING, "identity");
+        let resp = tokio::select! {
+            _ = stop_rx.changed() => return Ok(()),
+            r = req.send() => r?,
+        };
+        let resp = resp.error_for_status()?;
+        let mut file = File::create(part_path)?;
+        let mut stream = resp.bytes_stream();
+        let mut downloaded = 0u64;
+        let mut last_tick = Instant::now();
+        let mut last_bytes = 0u64;
+        let mut smooth_speed = 0.0f64;
+
+        loop {
+            let next_item = tokio::select! {
+                _ = stop_rx.changed() => return Ok(()),
+                item = stream.next() => item,
+            };
+            let Some(item) = next_item else {
+                break;
+            };
+            let chunk = item?;
+            file.write_all(&chunk)?;
+            downloaded = downloaded.saturating_add(chunk.len() as u64);
+            self.throttle_if_needed(chunk.len() as u64, &mut stop_rx, None)
+                .await;
+
+            if last_tick.elapsed() >= Duration::from_millis(PROGRESS_REPORT_INTERVAL_MS) {
+                let elapsed = last_tick.elapsed().as_secs_f64().max(0.05);
+                let delta = downloaded.saturating_sub(last_bytes);
+                let inst = delta as f64 / elapsed;
+                smooth_speed = if smooth_speed == 0.0 {
+                    inst
+                } else {
+                    smooth_speed * 0.65 + inst * 0.35
+                };
+                last_tick = Instant::now();
+                last_bytes = downloaded;
+                let speed_u64 = smooth_speed as u64;
+                let total_done = base_offset.saturating_add(downloaded);
+                let eta = if speed_u64 > 0 && overall_total > total_done {
+                    Some((overall_total - total_done) / speed_u64)
+                } else {
+                    None
+                };
+                {
+                    let mut map = self.inner.tasks.write().await;
+                    if let Some(t) = map.get_mut(task_id) {
+                        t.downloaded_bytes = if overall_total > 0 {
+                            total_done.min(overall_total)
+                        } else {
+                            total_done
+                        };
+                        t.speed_bytes_per_sec = speed_u64;
+                        t.eta_seconds = eta;
+                    }
+                }
+                self.emit_snapshot().await;
+            }
+        }
+        file.flush()?;
+        file.sync_all()?;
+        Ok(())
+    }
+
     /// MDM-style multi-connection segmented engine:
     /// - Dynamic work-stealing via `Planner`
     /// - Positioned lock-free file writes via `Arc<File>` on `spawn_blocking`
@@ -1741,7 +2761,38 @@ impl DownloadManager {
         meta_path: &Path,
         stop_rx: watch::Receiver<StopSignal>,
     ) -> Result<Option<(Option<File>, u64)>> {
+        let total = saved.size;
+        self.run_planned_with_offset(
+            task_id,
+            task,
+            saved,
+            planner,
+            file,
+            part_path,
+            meta_path,
+            0,
+            total,
+            stop_rx,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_planned_with_offset(
+        &self,
+        task_id: &str,
+        task: &DownloadTask,
+        saved: ResumeState,
+        planner: Planner,
+        file: Arc<File>,
+        part_path: &Path,
+        meta_path: &Path,
+        progress_offset: u64,
+        overall_total_bytes: u64,
+        stop_rx: watch::Receiver<StopSignal>,
+    ) -> Result<Option<(Option<File>, u64)>> {
         let total_bytes = saved.size;
+        let report_total = overall_total_bytes.max(progress_offset.saturating_add(total_bytes));
         let worker_count = if total_bytes >= MIN_SEGMENT_SIZE {
             task.connections.clamp(1, 32)
         } else {
@@ -1790,6 +2841,7 @@ impl DownloadManager {
                     };
                     let held = in_flight.load(Ordering::Relaxed);
                     let live_bytes = committed_bytes.saturating_add(held).min(total_bytes);
+                    let overall_live = progress_offset.saturating_add(live_bytes).min(report_total);
 
                     let now = Instant::now();
                     let elapsed = now.duration_since(prev_time).as_secs_f64().max(0.05);
@@ -1804,8 +2856,8 @@ impl DownloadManager {
                     prev_time = now;
 
                     let speed_u64 = smooth_speed as u64;
-                    let eta = if speed_u64 > 0 && total_bytes > live_bytes {
-                        Some((total_bytes - live_bytes) / speed_u64)
+                    let eta = if speed_u64 > 0 && report_total > overall_live {
+                        Some((report_total - overall_live) / speed_u64)
                     } else {
                         None
                     };
@@ -1814,7 +2866,7 @@ impl DownloadManager {
                         let mut map = mgr.inner.tasks.write().await;
                         if let Some(t) = map.get_mut(&tid) {
                             if t.status == DownloadStatus::Downloading {
-                                t.downloaded_bytes = live_bytes;
+                                t.downloaded_bytes = overall_live;
                                 t.speed_bytes_per_sec = speed_u64;
                                 t.eta_seconds = eta;
                                 t.segments = ui_segs;
@@ -1897,7 +2949,8 @@ impl DownloadManager {
                         let mut map = mgr.inner.tasks.write().await;
                         if let Some(t) = map.get_mut(&tid) {
                             if t.status == DownloadStatus::Downloading {
-                                t.downloaded_bytes = cur_bytes.max(t.downloaded_bytes);
+                                let overall_cur = progress_offset.saturating_add(cur_bytes).min(report_total);
+                                t.downloaded_bytes = overall_cur.max(t.downloaded_bytes);
                                 t.segments = ui_segs;
                                 let _ = mgr.inner.storage.upsert_download(t);
                             }
@@ -2012,7 +3065,7 @@ impl DownloadManager {
             {
                 let mut map = self.inner.tasks.write().await;
                 if let Some(t) = map.get_mut(task_id) {
-                    t.downloaded_bytes = final_bytes;
+                    t.downloaded_bytes = progress_offset.saturating_add(final_bytes).min(report_total);
                     t.segments = ui_segs;
                     t.speed_bytes_per_sec = 0;
                     t.eta_seconds = None;
@@ -2472,7 +3525,8 @@ impl DownloadManager {
                     pos += granted;
                     offset += granted as usize;
                     received_any_new = true;
-                    self.throttle_if_needed(granted).await;
+                    self.throttle_if_needed(granted, &mut stop_rx, Some(&mut abort_rx))
+                        .await;
 
                     let reached_batch = write_buf.len() >= WRITE_BATCH_BYTES;
                     let reached_time = last_write_flush.elapsed() >= Duration::from_millis(500);
@@ -2724,7 +3778,8 @@ impl DownloadManager {
             let chunk = item?;
             file.write_all(&chunk)?;
             downloaded = downloaded.saturating_add(chunk.len() as u64);
-            self.throttle_if_needed(chunk.len() as u64).await;
+            self.throttle_if_needed(chunk.len() as u64, &mut stop_rx, None)
+                .await;
 
             if last_tick.elapsed() >= Duration::from_millis(PROGRESS_REPORT_INTERVAL_MS) {
                 let elapsed = last_tick.elapsed().as_secs_f64().max(0.05);
@@ -2784,36 +3839,65 @@ impl DownloadManager {
         }
     }
 
-    async fn throttle_if_needed(&self, bytes_written: u64) {
+    /// Exact global GCRA virtual-time bandwidth pacer shared across all concurrent downloads and
+    /// all parallel HTTP Range workers.
+    ///
+    /// Unlike a fixed-window counter that wipes overshoot debt every 100ms (which broke speed
+    /// limiting on 8-32 connection Range downloads), every received chunk reserves its exact
+    /// wire time `bytes / limit_bps` on a single monotonic virtual clock `pacer_next_slot`.
+    /// Sleeping is immediately cancellable on Pause/Cancel (`stop_rx`), worker abort (`abort_rx`),
+    /// or live speed-limit updates (`speed_limit_tx`).
+    async fn throttle_if_needed(
+        &self,
+        bytes_written: u64,
+        stop_rx: &mut watch::Receiver<StopSignal>,
+        mut abort_rx: Option<&mut watch::Receiver<bool>>,
+    ) {
+        if bytes_written == 0 {
+            return;
+        }
         let limit_kbps = self.inner.speed_limit_kbps.load(Ordering::Relaxed);
         if limit_kbps == 0 {
             return;
         }
-        // Smooth 100ms sub-windows instead of 1-second burst/sleep stutters
-        let window = Duration::from_millis(100);
-        let limit_per_window = ((limit_kbps * 1024) / 10).max(16 * 1024);
-        let accumulated = self
-            .inner
-            .global_bytes_window
-            .fetch_add(bytes_written, Ordering::Relaxed)
-            + bytes_written;
 
-        let sleep_dur = {
-            let mut start = self.inner.global_window_start.lock().await;
-            let elapsed = start.elapsed();
-            if elapsed >= window {
-                *start = Instant::now();
-                self.inner.global_bytes_window.store(0, Ordering::Relaxed);
-                None
-            } else if accumulated > limit_per_window {
-                Some(window.saturating_sub(elapsed))
-            } else {
-                None
-            }
+        let mut limit_rx = self.inner.speed_limit_tx.subscribe();
+        let active_limit_kbps = *limit_rx.borrow_and_update();
+        if active_limit_kbps == 0 {
+            return;
+        }
+        let limit_bps = (active_limit_kbps as f64) * 1024.0;
+        let cost = Duration::from_secs_f64((bytes_written as f64) / limit_bps);
+
+        let wait = {
+            let mut slot = self.inner.pacer_next_slot.lock().unwrap();
+            let now = Instant::now();
+            // Small 40ms burst allowance avoids micro-stutters on first packet without ever
+            // letting sustained throughput exceed `limit_kbps`.
+            let floor = now.checked_sub(Duration::from_millis(40)).unwrap_or(now);
+            let base = if *slot < floor { floor } else { *slot };
+            let target = base + cost;
+            *slot = target;
+            target.saturating_duration_since(now)
         };
 
-        if let Some(d) = sleep_dur {
-            tokio::time::sleep(d).await;
+        if wait.is_zero() {
+            return;
+        }
+
+        if let Some(abort) = abort_rx.as_mut() {
+            tokio::select! {
+                _ = stop_rx.changed() => {}
+                _ = abort.changed() => {}
+                _ = limit_rx.changed() => {}
+                _ = tokio::time::sleep(wait) => {}
+            }
+        } else {
+            tokio::select! {
+                _ = stop_rx.changed() => {}
+                _ = limit_rx.changed() => {}
+                _ = tokio::time::sleep(wait) => {}
+            }
         }
     }
 
@@ -2919,13 +4003,63 @@ impl DownloadManager {
             }
 
             if status == StatusCode::OK {
-                // Server answered 200 OK to `Range: bytes=0-0` -> truly does NOT support Range!
                 let total_bytes = resp
                     .headers()
                     .get(CONTENT_LENGTH)
                     .and_then(|v| v.to_str().ok())
                     .and_then(|s| s.parse::<u64>().ok())
                     .unwrap_or(0);
+                let advertises_ranges = resp
+                    .headers()
+                    .get(ACCEPT_RANGES)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.to_ascii_lowercase().contains("bytes"))
+                    .unwrap_or(false);
+                // Some CDNs/proxies ignore a 1-byte `bytes=0-0` probe even while supporting ranges;
+                // if `Accept-Ranges: bytes` is advertised on a multi-byte file, confirm with `bytes=0-1`.
+                if advertises_ranges && total_bytes > 1 {
+                    drop(resp);
+                    let retry_fut = self
+                        .inner
+                        .client
+                        .get(&final_url)
+                        .header(RANGE, "bytes=0-1")
+                        .header(ACCEPT_ENCODING, "identity")
+                        .send();
+                    let retry_res = tokio::select! {
+                        _ = stop.changed() => return Err(ProbeError::Cancelled),
+                        _ = tokio::time::sleep(Duration::from_secs(WORKER_HEADER_TIMEOUT_SECS)) => {
+                            return Ok(ProbeInfo {
+                                total_bytes,
+                                supports_range: false,
+                                filename,
+                                final_url,
+                                etag,
+                                last_modified,
+                            });
+                        }
+                        r = retry_fut => r,
+                    };
+                    if let Ok(r2) = retry_res {
+                        if r2.status() == StatusCode::PARTIAL_CONTENT {
+                            let cr_total = r2
+                                .headers()
+                                .get(CONTENT_RANGE)
+                                .and_then(|v| v.to_str().ok())
+                                .and_then(parse_content_range)
+                                .and_then(|(_, _, t)| t)
+                                .unwrap_or(total_bytes);
+                            return Ok(ProbeInfo {
+                                total_bytes: cr_total,
+                                supports_range: true,
+                                filename,
+                                final_url: r2.url().to_string(),
+                                etag,
+                                last_modified,
+                            });
+                        }
+                    }
+                }
                 return Ok(ProbeInfo {
                     total_bytes,
                     supports_range: false,
@@ -3184,7 +4318,10 @@ pub fn sanitize_filename(name: &str) -> String {
 fn unique_file_path(dir: &Path, filename: &str) -> PathBuf {
     let is_free = |p: &Path| {
         let s = p.to_string_lossy();
-        !p.exists() && !part_file_path(&s).exists() && !meta_file_path(&s).exists()
+        !p.exists()
+            && !part_file_path(&s).exists()
+            && !meta_file_path(&s).exists()
+            && !zip_stage_dir(&s).exists()
     };
 
     let candidate = dir.join(filename);
@@ -3315,4 +4452,486 @@ async fn probe_tcp_reachable(raw_url: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{CloudFile, CloudItemStatus};
+    use std::sync::atomic::AtomicUsize;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_range_server(
+        files: Arc<HashMap<String, Vec<u8>>>,
+        non_range_paths: Arc<HashSet<String>>,
+        byte_zero_hits: Arc<AtomicUsize>,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let files = files.clone();
+                let non_range = non_range_paths.clone();
+                let hits = byte_zero_hits.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let mut lines = req.lines();
+                    let first = lines.next().unwrap_or_default();
+                    let mut parts = first.split_whitespace();
+                    let method = parts.next().unwrap_or("GET");
+                    let path = parts.next().unwrap_or("/");
+                    let mut range_hdr: Option<String> = None;
+                    for line in lines {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.eq_ignore_ascii_case("range") {
+                                range_hdr = Some(v.trim().to_string());
+                            }
+                        }
+                    }
+
+                    let Some(payload) = files.get(path) else {
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                        return;
+                    };
+                    let total = payload.len();
+
+                    if !non_range.contains(path) {
+                        if let Some(ref rh) = range_hdr {
+                            if let Some(spec) = rh.strip_prefix("bytes=") {
+                                let (s_str, e_str) = spec.split_once('-').unwrap_or(("0", ""));
+                                let start: usize = s_str.parse().unwrap_or(0);
+                                let end: usize = if e_str.is_empty() {
+                                    total.saturating_sub(1)
+                                } else {
+                                    e_str.parse().unwrap_or(total.saturating_sub(1)).min(total.saturating_sub(1))
+                                };
+                                if start == 0 && end > 0 {
+                                    hits.fetch_add(1, Ordering::SeqCst);
+                                }
+                                if start <= end && start < total {
+                                    let slice = &payload[start..=end];
+                                    let header = format!(
+                                        "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                        slice.len()
+                                    );
+                                    let _ = socket.write_all(header.as_bytes()).await;
+                                    if method != "HEAD" {
+                                        for chunk in slice.chunks(16 * 1024) {
+                                            if socket.write_all(chunk).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    return;
+                                }
+                            }
+                        }
+                    }
+
+                    if method != "HEAD" {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = socket.write_all(header.as_bytes()).await;
+                    if method != "HEAD" {
+                        for chunk in payload.chunks(16 * 1024) {
+                            if socket.write_all(chunk).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        format!("http://127.0.0.1:{}", addr.port())
+    }
+
+    #[tokio::test]
+    async fn test_gcra_speed_limit_multi_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&dir.path().join("test.db")).unwrap());
+        let mut settings = AppSettings::default();
+        settings.download_dir = dir.path().join("dl").to_string_lossy().to_string();
+        settings.connections_per_download = 8;
+        settings.max_concurrent_downloads = 1;
+        // 512 KB/s across 8 connections on a 1.5 MiB file -> must take ~2.5-3.2s (NEVER < 1.5s!)
+        settings.speed_limit_kbps = 512;
+
+        let payload: Vec<u8> = (0..(1536 * 1024)).map(|i| (i % 251) as u8).collect();
+        let mut map = HashMap::new();
+        map.insert("/video.mkv".to_string(), payload.clone());
+        let base = spawn_range_server(
+            Arc::new(map),
+            Arc::new(HashSet::new()),
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await;
+
+        let mgr = DownloadManager::new(storage, settings, Client::new(), None).unwrap();
+        let started = Instant::now();
+        let task = mgr
+            .enqueue(
+                format!("{base}/video.mkv"),
+                Some("video.mkv".into()),
+                None,
+                None,
+                Some(8),
+                None,
+            )
+            .await
+            .unwrap();
+
+        loop {
+            let snap = mgr.snapshot().await;
+            let cur = snap.tasks.iter().find(|t| t.id == task.id).unwrap();
+            if cur.status == DownloadStatus::Completed {
+                break;
+            }
+            assert_ne!(cur.status, DownloadStatus::Failed, "err: {:?}", cur.error);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let elapsed = started.elapsed();
+        // 1536 KiB / 512 KiB/s = 3.0s theoretical; allow reasonable overhead margin (>= 2.2s)
+        assert!(
+            elapsed >= Duration::from_millis(2200),
+            "8-connection speed limit was bypassed! Completed 1.5 MiB at 512 KB/s in {:?}",
+            elapsed
+        );
+        let saved = std::fs::read(&task.file_path).unwrap();
+        assert_eq!(saved, payload);
+    }
+
+    #[tokio::test]
+    async fn test_compressed_cloud_zip_pause_and_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&dir.path().join("test.db")).unwrap());
+        let mut settings = AppSettings::default();
+        settings.download_dir = dir.path().join("dl").to_string_lossy().to_string();
+        settings.connections_per_download = 4;
+        settings.max_concurrent_downloads = 1;
+        // Limit to 400 KB/s so we reliably pause mid-transfer
+        settings.speed_limit_kbps = 400;
+
+        let f1: Vec<u8> = (0..(900 * 1024)).map(|i| ((i * 7) % 253) as u8).collect();
+        let f2: Vec<u8> = (0..(900 * 1024)).map(|i| ((i * 13) % 241) as u8).collect();
+
+        let mut map = HashMap::new();
+        map.insert("/zip_stream.zip".to_string(), vec![0u8; 64]); // non-range dynamic zip endpoint
+        map.insert("/file1.bin".to_string(), f1.clone());
+        map.insert("/file2.bin".to_string(), f2.clone());
+
+        let mut non_range = HashSet::new();
+        non_range.insert("/zip_stream.zip".to_string());
+
+        let byte_zero_hits = Arc::new(AtomicUsize::new(0));
+        let base = spawn_range_server(Arc::new(map), Arc::new(non_range), byte_zero_hits.clone()).await;
+
+        let base_for_refresh = base.clone();
+        let refresher: LinkRefresher = Arc::new(move |src: CloudDownloadSource| {
+            let b = base_for_refresh.clone();
+            Box::pin(async move {
+                match src.file_id.as_deref() {
+                    Some("1") => Ok(format!("{b}/file1.bin")),
+                    Some("2") => Ok(format!("{b}/file2.bin")),
+                    _ => Ok(format!("{b}/zip_stream.zip")),
+                }
+            })
+        });
+
+        let mgr = DownloadManager::new(storage, settings, Client::new(), Some(refresher)).unwrap();
+        let f1_len = f1.len() as u64;
+        let f2_len = f2.len() as u64;
+        let fetcher: CloudItemFetcher = Arc::new(move |acc_id, item_id, kind| {
+            Box::pin(async move {
+                Ok(CloudItem {
+                    id: item_id,
+                    provider: DebridProviderKind::TorBox,
+                    account_id: acc_id,
+                    kind,
+                    name: "Pack".into(),
+                    hash: None,
+                    size: f1_len + f2_len,
+                    progress: 100.0,
+                    status: CloudItemStatus::Cached,
+                    raw_status: "cached".into(),
+                    download_speed: 0,
+                    upload_speed: 0,
+                    seeds: 0,
+                    peers: 0,
+                    cached: true,
+                    download_ready: true,
+                    created_at: None,
+                    files: vec![
+                        CloudFile {
+                            id: "1".into(),
+                            name: "Pack/file1.bin".into(),
+                            short_name: "file1.bin".into(),
+                            size: f1_len,
+                            direct_link: None,
+                        },
+                        CloudFile {
+                            id: "2".into(),
+                            name: "Pack/file2.bin".into(),
+                            short_name: "file2.bin".into(),
+                            size: f2_len,
+                            direct_link: None,
+                        },
+                    ],
+                })
+            })
+        });
+        mgr.set_cloud_item_fetcher(fetcher);
+
+        let task = mgr
+            .enqueue(
+                format!("{base}/zip_stream.zip"),
+                Some("Pack.zip".into()),
+                None,
+                Some(DebridProviderKind::TorBox),
+                Some(4),
+                Some(CloudDownloadSource {
+                    account_id: "acc1".into(),
+                    item_id: "t1".into(),
+                    file_id: None,
+                    kind: CloudItemKind::Torrent,
+                    zip: true,
+                }),
+            )
+            .await
+            .unwrap();
+
+        // Wait until >= 300 KB downloaded, then pause
+        loop {
+            let snap = mgr.snapshot().await;
+            let cur = snap.tasks.iter().find(|t| t.id == task.id).unwrap();
+            if cur.downloaded_bytes >= 300 * 1024 {
+                assert!(cur.supports_range, "Cloud ZIP assembly must report supports_range=true");
+                break;
+            }
+            assert_ne!(cur.status, DownloadStatus::Failed, "err: {:?}", cur.error);
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+
+        mgr.pause(&task.id).await.unwrap();
+        let paused_bytes = mgr
+            .snapshot()
+            .await
+            .tasks
+            .into_iter()
+            .find(|t| t.id == task.id)
+            .unwrap()
+            .downloaded_bytes;
+        assert!(paused_bytes > 0);
+        let hits_at_pause = byte_zero_hits.load(Ordering::SeqCst);
+
+        // Uncap speed and resume — must continue from saved bytes without restarting at 0%!
+        let mut fast = mgr.inner.settings.read().await.clone();
+        fast.speed_limit_kbps = 0;
+        mgr.update_settings(fast).await;
+        mgr.resume(&task.id).await.unwrap();
+
+        loop {
+            let snap = mgr.snapshot().await;
+            let cur = snap.tasks.iter().find(|t| t.id == task.id).unwrap();
+            if cur.status == DownloadStatus::Completed {
+                break;
+            }
+            assert_ne!(cur.status, DownloadStatus::Failed, "err: {:?}", cur.error);
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+
+        // Only file2.bin (not already-started file1.bin) may request byte 0 after resume!
+        let hits_after = byte_zero_hits.load(Ordering::SeqCst);
+        assert!(
+            hits_after <= hits_at_pause + 1,
+            "ZIP download restarted from byte 0 on resume! hits_at_pause={hits_at_pause}, hits_after={hits_after}"
+        );
+
+        // Verify valid ZIP containing exact original bytes & no leftover stage directory
+        assert!(!zip_stage_dir(&task.file_path).exists());
+        let zf = File::open(&task.file_path).unwrap();
+        let mut archive = zip::ZipArchive::new(zf).unwrap();
+        assert_eq!(archive.len(), 2);
+        let mut got1 = Vec::new();
+        archive.by_name("Pack/file1.bin").unwrap().read_to_end(&mut got1).unwrap();
+        let mut got2 = Vec::new();
+        archive.by_name("Pack/file2.bin").unwrap().read_to_end(&mut got2).unwrap();
+        assert_eq!(got1, f1);
+        assert_eq!(got2, f2);
+    }
+
+    #[tokio::test]
+    async fn test_orphan_part_resumes_without_truncating() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&dir.path().join("test.db")).unwrap());
+        let mut settings = AppSettings::default();
+        settings.download_dir = dir.path().join("dl").to_string_lossy().to_string();
+        settings.connections_per_download = 2;
+        settings.max_concurrent_downloads = 1;
+
+        let payload: Vec<u8> = (0..(1200 * 1024)).map(|i| ((i * 3) % 251) as u8).collect();
+        let mut map = HashMap::new();
+        map.insert("/archive.zip".to_string(), payload.clone());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let base = spawn_range_server(Arc::new(map), Arc::new(HashSet::new()), hits.clone()).await;
+
+        let mgr = DownloadManager::new(storage, settings, Client::new(), None).unwrap();
+        let dl_dir = dir.path().join("dl");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        let final_path = dl_dir.join("archive.zip");
+        let part_path = part_file_path(&final_path.to_string_lossy());
+        let prefix_len = 400 * 1024;
+        std::fs::write(&part_path, &payload[..prefix_len]).unwrap();
+
+        let task = DownloadTask {
+            id: Uuid::new_v4().to_string(),
+            name: "archive.zip".into(),
+            url: format!("{base}/archive.zip"),
+            save_dir: dl_dir.to_string_lossy().to_string(),
+            file_path: final_path.to_string_lossy().to_string(),
+            total_bytes: 0,
+            downloaded_bytes: prefix_len as u64,
+            speed_bytes_per_sec: 0,
+            eta_seconds: None,
+            status: DownloadStatus::Paused,
+            priority: DownloadPriority::Normal,
+            queue_order: 1,
+            error: None,
+            connections: 2,
+            supports_range: true,
+            segments: Vec::new(),
+            source_provider: None,
+            cloud_source: None,
+            subtitle_summary: None,
+            waiting_for_network: false,
+            auto_subtitles_override: None,
+            extract_summary: None,
+            remote_host: None,
+            is_sparse: false,
+            created_at: Utc::now().to_rfc3339(),
+            completed_at: None,
+        };
+        mgr.inner.storage.upsert_download(&task).unwrap();
+        mgr.inner.tasks.write().await.insert(task.id.clone(), task.clone());
+
+        mgr.resume(&task.id).await.unwrap();
+        loop {
+            let snap = mgr.snapshot().await;
+            let cur = snap.tasks.iter().find(|t| t.id == task.id).unwrap();
+            if cur.status == DownloadStatus::Completed {
+                break;
+            }
+            assert_ne!(cur.status, DownloadStatus::Failed, "err: {:?}", cur.error);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        // Byte 0 was NEVER re-requested (only 0-0 probe, which doesn't increment hits)!
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert_eq!(std::fs::read(&final_path).unwrap(), payload);
+    }
+
+    #[tokio::test]
+    async fn test_one_by_one_and_steam_reorder_preempts_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&dir.path().join("test.db")).unwrap());
+        let mut settings = AppSettings::default();
+        settings.download_dir = dir.path().join("dl").to_string_lossy().to_string();
+        settings.connections_per_download = 2;
+        settings.max_concurrent_downloads = 2;
+        settings.speed_limit_kbps = 350;
+
+        let p1: Vec<u8> = (0..(900 * 1024)).map(|i| ((i * 5) % 251) as u8).collect();
+        let p2: Vec<u8> = (0..(900 * 1024)).map(|i| ((i * 11) % 239) as u8).collect();
+        let mut map = HashMap::new();
+        map.insert("/first.bin".to_string(), p1.clone());
+        map.insert("/second.bin".to_string(), p2.clone());
+        let base = spawn_range_server(
+            Arc::new(map),
+            Arc::new(HashSet::new()),
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await;
+
+        let mgr = DownloadManager::new(storage, settings.clone(), Client::new(), None).unwrap();
+        let t1 = mgr
+            .enqueue(format!("{base}/first.bin"), Some("first.bin".into()), None, None, Some(2), None)
+            .await
+            .unwrap();
+        let t2 = mgr
+            .enqueue(format!("{base}/second.bin"), Some("second.bin".into()), None, None, Some(2), None)
+            .await
+            .unwrap();
+
+        // Wait until BOTH are actively downloading concurrently
+        loop {
+            let snap = mgr.snapshot().await;
+            let s1 = snap.tasks.iter().find(|t| t.id == t1.id).unwrap();
+            let s2 = snap.tasks.iter().find(|t| t.id == t2.id).unwrap();
+            if s1.downloaded_bytes >= 64 * 1024 && s2.downloaded_bytes >= 64 * 1024 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+
+        // Enable One-by-one mode (max_concurrent_downloads = 1): t2 must yield cleanly to Queued!
+        let mut one_by_one = settings.clone();
+        one_by_one.max_concurrent_downloads = 1;
+        mgr.update_settings(one_by_one.clone()).await;
+
+        let snap_after_1x = mgr.snapshot().await;
+        let s1 = snap_after_1x.tasks.iter().find(|t| t.id == t1.id).unwrap();
+        let s2 = snap_after_1x.tasks.iter().find(|t| t.id == t2.id).unwrap();
+        assert_eq!(s1.status, DownloadStatus::Downloading);
+        assert_eq!(s2.status, DownloadStatus::Queued);
+        assert!(s2.downloaded_bytes > 0, "Yielded task must keep its saved progress");
+
+        // Steam drag-to-reorder: move t2 ABOVE t1! t1 yields cleanly to Queued, t2 takes the active slot!
+        mgr.reorder(vec![t2.id.clone(), t1.id.clone()], vec![])
+            .await
+            .unwrap();
+
+        let snap_after_swap = mgr.snapshot().await;
+        let s1_swap = snap_after_swap.tasks.iter().find(|t| t.id == t1.id).unwrap();
+        let s2_swap = snap_after_swap.tasks.iter().find(|t| t.id == t2.id).unwrap();
+        assert_eq!(s1_swap.status, DownloadStatus::Queued);
+        assert!(matches!(
+            s2_swap.status,
+            DownloadStatus::Starting | DownloadStatus::Downloading
+        ));
+        assert!(s1_swap.downloaded_bytes > 0);
+
+        // Uncap speed so both finish quickly in exact order (t2 finishes first, then t1 resumes & finishes!)
+        let mut fast = one_by_one;
+        fast.speed_limit_kbps = 0;
+        mgr.update_settings(fast).await;
+
+        loop {
+            let snap = mgr.snapshot().await;
+            let done_all = snap.tasks.iter().all(|t| t.status == DownloadStatus::Completed);
+            if done_all {
+                break;
+            }
+            for t in &snap.tasks {
+                assert_ne!(t.status, DownloadStatus::Failed, "err: {:?}", t.error);
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+
+        assert_eq!(std::fs::read(&t1.file_path).unwrap(), p1);
+        assert_eq!(std::fs::read(&t2.file_path).unwrap(), p2);
+    }
 }

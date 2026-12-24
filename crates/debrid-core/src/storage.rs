@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::error::Result;
 use crate::models::{
     AppSettings, CloudDownloadSource, CustomIndexer, DebridAccount, DebridProviderKind,
-    DownloadStatus, DownloadTask, SearchCategory, SegmentProgress, WatchItem,
+    DownloadPriority, DownloadStatus, DownloadTask, SearchCategory, SegmentProgress, WatchItem,
 };
 
 pub struct Storage {
@@ -75,6 +75,8 @@ impl Storage {
                 cloud_source_json TEXT,
                 auto_subtitles_override INTEGER,
                 extract_summary TEXT,
+                priority TEXT NOT NULL DEFAULT 'normal',
+                queue_order INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 completed_at TEXT
             );
@@ -85,6 +87,14 @@ impl Storage {
         let _ = conn.execute("ALTER TABLE downloads ADD COLUMN cloud_source_json TEXT", []);
         let _ = conn.execute("ALTER TABLE downloads ADD COLUMN auto_subtitles_override INTEGER", []);
         let _ = conn.execute("ALTER TABLE downloads ADD COLUMN extract_summary TEXT", []);
+        let _ = conn.execute(
+            "ALTER TABLE downloads ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE downloads ADD COLUMN queue_order INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS watch_list (
@@ -404,7 +414,7 @@ impl Storage {
             SELECT id, name, url, save_dir, file_path, total_bytes, downloaded_bytes,
                    status, error, connections, supports_range, segments_json,
                    source_provider, subtitle_summary, cloud_source_json, created_at, completed_at,
-                   auto_subtitles_override, extract_summary
+                   auto_subtitles_override, extract_summary, priority, queue_order
             FROM downloads
             ORDER BY created_at DESC
             "#,
@@ -417,6 +427,8 @@ impl Storage {
             let cloud_source_json: Option<String> = row.get(14)?;
             let auto_subs_raw: Option<i64> = row.get(17)?;
             let extract_summary: Option<String> = row.get(18)?;
+            let priority_str: Option<String> = row.get(19)?;
+            let queue_order: i64 = row.get::<_, Option<i64>>(20)?.unwrap_or(0);
             let url_str: String = row.get(2)?;
             let remote_host = crate::diagnostics::url_host_only(&url_str);
             let segments: Vec<SegmentProgress> =
@@ -435,6 +447,11 @@ impl Storage {
                 speed_bytes_per_sec: 0,
                 eta_seconds: None,
                 status: DownloadStatus::from_db_str(&status_str),
+                priority: priority_str
+                    .as_deref()
+                    .map(DownloadPriority::from_db_str)
+                    .unwrap_or_default(),
+                queue_order,
                 error: row.get(8)?,
                 connections: row.get::<_, i64>(9)? as usize,
                 supports_range: row.get::<_, i64>(10)? != 0,
@@ -476,9 +493,9 @@ impl Storage {
                 id, name, url, save_dir, file_path, total_bytes, downloaded_bytes,
                 status, error, connections, supports_range, segments_json,
                 source_provider, subtitle_summary, cloud_source_json, created_at, completed_at,
-                auto_subtitles_override, extract_summary
+                auto_subtitles_override, extract_summary, priority, queue_order
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 url = excluded.url,
@@ -496,7 +513,9 @@ impl Storage {
                 cloud_source_json = excluded.cloud_source_json,
                 completed_at = excluded.completed_at,
                 auto_subtitles_override = excluded.auto_subtitles_override,
-                extract_summary = excluded.extract_summary
+                extract_summary = excluded.extract_summary,
+                priority = excluded.priority,
+                queue_order = excluded.queue_order
             "#,
             params![
                 task.id,
@@ -518,6 +537,8 @@ impl Storage {
                 task.completed_at,
                 auto_subs_int,
                 task.extract_summary,
+                task.priority.as_str(),
+                task.queue_order,
             ],
         )?;
         Ok(())

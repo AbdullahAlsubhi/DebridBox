@@ -42,7 +42,9 @@ import {
   formatRelativeDate,
   formatSpeed,
   isTorrentJunkFile,
+  joinFolderPath,
   providerAccent,
+  sanitizeFolderName,
 } from "../lib/format";
 
 interface CloudViewProps {
@@ -52,6 +54,7 @@ interface CloudViewProps {
   speedUnit: SpeedUnit;
   isAndroid?: boolean;
   autoFetchSubtitles?: boolean;
+  createPackSubfolder?: boolean;
   requestSaveDir: (itemName: string, sizeHint?: number) => Promise<SaveChoice | null>;
   onRefresh: () => void;
   onOpenFiles: (item: CloudItem) => void;
@@ -131,6 +134,7 @@ export const CloudView = memo(function CloudView({
   speedUnit,
   isAndroid = false,
   autoFetchSubtitles = true,
+  createPackSubfolder = true,
   requestSaveDir,
   onRefresh,
   onOpenFiles,
@@ -147,6 +151,9 @@ export const CloudView = memo(function CloudView({
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkDownloading, setBulkDownloading] = useState<{ done: number; total: number } | null>(
+    null
+  );
   const [visibleCount, setVisibleCount] = useState(CLOUD_PAGE_SIZE);
 
   const itemKey = (i: CloudItem) => `${i.kind}:${i.id}`;
@@ -194,6 +201,16 @@ export const CloudView = memo(function CloudView({
   const selectedBytes = useMemo(
     () => selectedItems.reduce((acc, i) => acc + i.size, 0),
     [selectedItems]
+  );
+
+  const readySelectedItems = useMemo(
+    () => selectedItems.filter((i) => i.download_ready),
+    [selectedItems]
+  );
+
+  const readySelectedBytes = useMemo(
+    () => readySelectedItems.reduce((acc, i) => acc + i.size, 0),
+    [readySelectedItems]
   );
 
   const allFilteredSelected =
@@ -251,6 +268,97 @@ export const CloudView = memo(function CloudView({
       onRefresh();
     } else if (failed > 0) {
       onNotify("error", t("toast.deleteCloudFailed", { count: failed }));
+    }
+  };
+
+  const handleBulkDownload = async () => {
+    if (readySelectedItems.length === 0 || bulkDownloading) return;
+    const batchLabel =
+      readySelectedItems.length === 1
+        ? readySelectedItems[0].name
+        : formatPlural(lang, readySelectedItems.length, COUNT_ITEMS);
+    const choice = await requestSaveDir(batchLabel, readySelectedBytes);
+    if (choice === null) return;
+
+    setConfirmBulkDelete(false);
+    setBulkDownloading({ done: 0, total: readySelectedItems.length });
+    let queuedFiles = 0;
+    let failedItems = 0;
+
+    for (let idx = 0; idx < readySelectedItems.length; idx++) {
+      const item = readySelectedItems[idx];
+      try {
+        let resolvedItem = item;
+        if (resolvedItem.files.length === 0) {
+          resolvedItem = await api
+            .getCloudItemDetails(item.id, item.kind, item.account_id)
+            .catch(() => item);
+        }
+        const realFiles = resolvedItem.files.filter(
+          (f) => !isTorrentJunkFile(f.short_name, f.size) && !isTorrentJunkFile(f.name, f.size)
+        );
+        const effectiveFiles = realFiles.length > 0 ? realFiles : resolvedItem.files;
+
+        if (effectiveFiles.length === 0) {
+          await api.downloadCloudFile({
+            itemId: resolvedItem.id,
+            fileId: null,
+            fileName: `${resolvedItem.name}.zip`,
+            kind: resolvedItem.kind,
+            zip: true,
+            accountId: resolvedItem.account_id,
+            saveDir: choice.dir,
+            fetchSubtitles: choice.fetchSubtitles,
+          });
+          queuedFiles++;
+        } else if (effectiveFiles.length === 1) {
+          const f = effectiveFiles[0];
+          await api.downloadCloudFile({
+            itemId: resolvedItem.id,
+            fileId: f.id,
+            fileName: f.short_name,
+            kind: resolvedItem.kind,
+            zip: false,
+            accountId: resolvedItem.account_id,
+            saveDir: choice.dir,
+            fetchSubtitles: choice.fetchSubtitles,
+          });
+          queuedFiles++;
+        } else {
+          const targetDir = createPackSubfolder
+            ? joinFolderPath(choice.dir, sanitizeFolderName(resolvedItem.name))
+            : choice.dir;
+          for (const f of effectiveFiles) {
+            await api.downloadCloudFile({
+              itemId: resolvedItem.id,
+              fileId: f.id,
+              fileName: f.short_name,
+              kind: resolvedItem.kind,
+              zip: false,
+              accountId: resolvedItem.account_id,
+              saveDir: targetDir,
+              fetchSubtitles: choice.fetchSubtitles,
+            });
+            queuedFiles++;
+          }
+        }
+      } catch {
+        failedItems++;
+      }
+      setBulkDownloading({ done: idx + 1, total: readySelectedItems.length });
+    }
+
+    setBulkDownloading(null);
+    setSelectedKeys(new Set());
+    if (queuedFiles > 0) {
+      onNotify(
+        "success",
+        t("filePicker.queued", { files: formatPlural(lang, queuedFiles, COUNT_FILES) }),
+        failedItems > 0 ? t("toast.failedCount", { count: failedItems }) : t("toast.savingTo", { dir: choice.dir })
+      );
+      onDownloadStarted();
+    } else if (failedItems > 0) {
+      onNotify("error", t("toast.startDownloadFailed"), t("toast.failedCount", { count: failedItems }));
     }
   };
 
@@ -495,32 +603,54 @@ export const CloudView = memo(function CloudView({
           </div>
         </div>
 
-        {/* Bulk Cleanup Action Bar */}
+        {/* Bulk Action Bar (Download Selected + Delete Selected) */}
         {selectedItems.length > 0 && (
-          <div className="db-banner-enter flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2 text-xs">
-            <div className="text-rose-200 font-medium tabular-nums">
+          <div className="db-banner-enter flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E78A4E]/35 bg-[#E78A4E]/10 px-3.5 py-2 text-xs">
+            <div className="text-[#EAE0CC] font-medium tabular-nums">
               {t("cloud.selectedSummary", {
                 items: formatPlural(lang, selectedItems.length, COUNT_ITEMS),
                 size: formatBytes(selectedBytes),
               })}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => {
                   setSelectedKeys(new Set());
                   setConfirmBulkDelete(false);
                 }}
-                disabled={bulkDeleting}
-                className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.08] px-2.5 py-1 text-xs text-slate-200 cursor-pointer"
+                disabled={bulkDeleting || bulkDownloading !== null}
+                className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.08] px-2.5 py-1 text-xs text-slate-200 cursor-pointer disabled:opacity-50"
               >
                 <X className="h-3 w-3" />
                 <span>{t("common.clear")}</span>
               </button>
+              {readySelectedItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleBulkDownload}
+                  disabled={bulkDeleting || bulkDownloading !== null}
+                  className="db-press inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                >
+                  {bulkDownloading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {bulkDownloading
+                      ? t("cloud.queueing", {
+                          done: bulkDownloading.done,
+                          total: bulkDownloading.total,
+                        })
+                      : t("cloud.downloadSelected", { count: readySelectedItems.length })}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleBulkDelete}
-                disabled={bulkDeleting}
+                disabled={bulkDeleting || bulkDownloading !== null}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold text-white cursor-pointer disabled:opacity-50 ${
                   confirmBulkDelete
                     ? "bg-rose-600 hover:bg-rose-500 ring-2 ring-rose-400/50"

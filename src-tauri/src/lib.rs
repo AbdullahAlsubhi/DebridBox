@@ -915,6 +915,8 @@ fn migrate_legacy_data_dir(app_data: &Path, log_path: &Path) {
             commands::pause_all_downloads,
             commands::resume_all_downloads,
             commands::move_download_to_top,
+            commands::set_download_priority,
+            commands::reorder_downloads,
             commands::cancel_download,
             commands::remove_download,
             commands::clear_completed_downloads,

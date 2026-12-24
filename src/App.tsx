@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Download, Loader2, ShieldAlert, X } from "lucide-react";
+import {
+  Bookmark,
+  Cloud,
+  Download,
+  Home,
+  Loader2,
+  PanelLeftOpen,
+  Plus,
+  Search,
+  Settings,
+  ShieldAlert,
+  X,
+} from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
 import { ToastContainer } from "./components/ToastContainer";
 import { FilePickerModal } from "./components/FilePickerModal";
@@ -22,7 +34,7 @@ import { DownloadsView } from "./views/DownloadsView";
 import { WatchListView } from "./views/WatchListView";
 import { SettingsView } from "./views/SettingsView";
 import { api } from "./lib/api";
-import { detectClipboardLink, setSpeedUnit } from "./lib/format";
+import { detectClipboardLink, formatSpeed, setSpeedUnit } from "./lib/format";
 import { playCompletionChime } from "./lib/sound";
 import {
   applyThemeToDocument,
@@ -177,6 +189,25 @@ export default function App() {
   const [searchFocusTick, setSearchFocusTick] = useState(0);
   const [searchPluginsOpen, setSearchPluginsOpen] = useState(false);
   const [searchPluginsAutoCheck, setSearchPluginsAutoCheck] = useState(false);
+  const [sidebarHidden, setSidebarHidden] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("debridrelay_sidebar_hidden") === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleSidebarHidden = useCallback(() => {
+    setSidebarHidden((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("debridrelay_sidebar_hidden", next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   // Clipboard Watcher state
   const [clipboardMatch, setClipboardMatch] = useState<ClipboardMatch | null>(null);
@@ -919,6 +950,9 @@ export default function App() {
       } else if (mod && lower === "n") {
         e.preventDefault();
         setQuickAddOpen(true);
+      } else if (mod && lower === "b") {
+        e.preventDefault();
+        toggleSidebarHidden();
       } else if (mod && e.key === ",") {
         e.preventDefault();
         setActiveTab("settings");
@@ -976,7 +1010,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleCancelSaveDir, refreshCloud]);
+  }, [handleCancelSaveDir, refreshCloud, toggleSidebarHidden]);
 
   const handleSwitchAccount = useCallback(
     async (accountId: string) => {
@@ -1064,6 +1098,43 @@ export default function App() {
     },
     [notify]
   );
+  const handleToggleOneByOne = useCallback(async () => {
+    const current = settingsRef.current;
+    const isOneByOne = current.max_concurrent_downloads <= 1;
+    let nextConcurrent = 1;
+    if (isOneByOne) {
+      let savedMulti = 3;
+      try {
+        const raw = Number(localStorage.getItem("debridrelay_prev_concurrent"));
+        if (Number.isFinite(raw) && raw >= 2 && raw <= 10) {
+          savedMulti = Math.round(raw);
+        }
+      } catch {
+        // ignore
+      }
+      nextConcurrent = savedMulti;
+    } else {
+      try {
+        localStorage.setItem(
+          "debridrelay_prev_concurrent",
+          String(Math.max(2, Math.min(10, current.max_concurrent_downloads)))
+        );
+      } catch {
+        // ignore
+      }
+      nextConcurrent = 1;
+    }
+    try {
+      const saved = await api.updateSettings({
+        ...current,
+        max_concurrent_downloads: nextConcurrent,
+      });
+      setSettings(saved);
+    } catch (err) {
+      notify("error", translate(getActiveLanguage(), "toast.saveFailed"), String(err));
+    }
+  }, [notify]);
+
   const handleAccountsChanged = useCallback(async () => {
     const list = await refreshAccounts();
     if (list.length > 0) refreshCloud();
@@ -1135,9 +1206,90 @@ export default function App() {
         watchNewCount={watchNewCount}
         speedUnit={settings.speed_unit}
         updateAvailable={Boolean(startupUpdate?.update_available)}
+        hidden={sidebarHidden}
+        onToggleHidden={toggleSidebarHidden}
       />
 
       <main className="flex-1 min-w-0 h-full pb-[60px] md:pb-0 overflow-hidden flex flex-col">
+        {/* Compact Desktop Top Strip shown ONLY while sidebar is hidden */}
+        {sidebarHidden && (
+          <div className="hidden md:flex shrink-0 items-center gap-1.5 border-b border-[#D4BE98]/12 bg-[#151518] px-3 py-1.5 select-none">
+            <button
+              type="button"
+              onClick={toggleSidebarHidden}
+              title={translate(appLang, "sidebar.showTitle")}
+              aria-label={translate(appLang, "sidebar.show")}
+              className="db-press inline-flex items-center gap-1.5 rounded-lg border border-[#D4BE98]/15 bg-[#222226] hover:bg-[#2A2A2F] hover:border-[#E78A4E]/40 px-2.5 py-1 text-xs font-medium text-[#EAE0CC] cursor-pointer shrink-0"
+            >
+              <PanelLeftOpen className="h-3.5 w-3.5 text-[#E78A4E] rtl:scale-x-[-1]" />
+              <span className="hidden lg:inline">{translate(appLang, "sidebar.show")}</span>
+            </button>
+
+            <span className="h-4 w-px bg-[#D4BE98]/12 mx-0.5 shrink-0" />
+
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
+              {(
+                [
+                  { id: "home" as const, label: translate(appLang, "nav.home"), icon: Home },
+                  { id: "search" as const, label: translate(appLang, "nav.search"), icon: Search },
+                  { id: "cloud" as const, label: translate(appLang, "nav.cloudShort"), icon: Cloud, badge: cloudItems.length > 0 ? cloudItems.length : 0 },
+                  { id: "downloads" as const, label: translate(appLang, "nav.downloads"), icon: Download, accentBadge: downloads.active_count },
+                  { id: "watchlist" as const, label: translate(appLang, "nav.watchlist"), icon: Bookmark, accentBadge: watchNewCount },
+                  { id: "settings" as const, label: translate(appLang, "nav.settings"), icon: Settings },
+                ] as const
+              ).map((navItem) => {
+                const NavIcon = navItem.icon;
+                const isAct = activeTab === navItem.id;
+                return (
+                  <button
+                    key={navItem.id}
+                    type="button"
+                    onClick={() => handleSelectSidebarTab(navItem.id)}
+                    className={`db-press inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer shrink-0 ${
+                      isAct
+                        ? "bg-[#E78A4E]/15 text-[#E78A4E] border border-[#E78A4E]/30"
+                        : "text-[#99896E] hover:text-[#EAE0CC] hover:bg-[#D4BE98]/[0.06] border border-transparent"
+                    }`}
+                  >
+                    <NavIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{navItem.label}</span>
+                    {"accentBadge" in navItem && navItem.accentBadge > 0 && (
+                      <span className="inline-flex items-center rounded-full bg-[#E78A4E] px-1.5 py-0 text-[10px] font-bold text-[#1B1B1E] tabular-nums">
+                        {navItem.accentBadge}
+                      </span>
+                    )}
+                    {"badge" in navItem && navItem.badge > 0 && (
+                      <span className="text-[10px] text-[#766A56] tabular-nums">
+                        {navItem.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="ms-auto flex items-center gap-2 shrink-0">
+              {downloads.active_count > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectSidebarTab("downloads")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#E78A4E]/30 bg-[#E78A4E]/10 px-2.5 py-1 text-[11px] font-semibold text-[#E78A4E] tabular-nums cursor-pointer"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#E78A4E] animate-pulse" />
+                  <span dir="ltr">{formatSpeed(downloads.total_speed_bytes_per_sec, settings.speed_unit)}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleOpenQuickAdd}
+                className="db-press inline-flex items-center gap-1 rounded-lg bg-[#E78A4E] hover:bg-[#F09B63] px-2.5 py-1 text-xs font-semibold text-[#1B1B1E] cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5 stroke-[2.25]" />
+                <span>{translate(appLang, "common.add")}</span>
+              </button>
+            </div>
+          </div>
+        )}
         {showAndroidStorageBanner && (
           <div className="db-banner-enter shrink-0 flex items-center justify-between gap-2.5 border-b border-amber-500/35 bg-amber-500/15 px-3.5 py-2 text-xs">
             <div className="flex items-center gap-2 min-w-0 text-amber-100">
@@ -1263,6 +1415,7 @@ export default function App() {
           <SearchView
             activeAccount={activeAccount}
             autoDownloadCached={settings.auto_download_cached}
+            createPackSubfolder={settings.create_pack_subfolder ?? true}
             isAndroid={isAndroid}
             engines={engines}
             watchNewCount={watchNewCount}
@@ -1292,6 +1445,7 @@ export default function App() {
             speedUnit={settings.speed_unit}
             isAndroid={isAndroid}
             autoFetchSubtitles={settings.auto_fetch_subtitles}
+            createPackSubfolder={settings.create_pack_subfolder ?? true}
             requestSaveDir={requestSaveDir}
             onRefresh={refreshCloud}
             onOpenFiles={handleOpenCloudFiles}
@@ -1309,6 +1463,8 @@ export default function App() {
           <DownloadsView
             snapshot={downloads}
             speedUnit={settings.speed_unit}
+            maxConcurrent={settings.max_concurrent_downloads}
+            onToggleOneByOne={handleToggleOneByOne}
             isAndroid={isAndroid}
             powerAction={powerAction}
             onPowerActionChange={handlePowerActionChange}
