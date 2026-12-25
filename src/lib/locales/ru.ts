@@ -888,4 +888,7 @@ export const RU: Record<TranslationKey, string> = {
   "downloads.integrity.verifiedToast": "Целостность файла подтверждена",
   "downloads.integrity.mismatchToast": "Обнаружено несовпадение контрольной суммы",
   "downloads.integrity.packSummary": "Проверено {verified}/{total} • несовпадений: {mismatch}",
+  "banner.pairRequest": "Расширение {browser} запрашивает подключение к DebridRelay",
+  "common.deny": "Отклонить",
+  "toast.browserPaired": "Расширение браузера подключено",
 };

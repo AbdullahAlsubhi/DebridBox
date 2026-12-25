@@ -985,6 +985,7 @@ fn migrate_legacy_data_dir(app_data: &Path, log_path: &Path) {
             commands::get_browser_bridge_status,
             commands::open_browser_extension_folder,
             commands::regenerate_browser_bridge_token,
+            commands::respond_browser_pair_request,
             commands::get_autostart_enabled,
             commands::set_autostart_enabled,
         ])

@@ -2,8 +2,9 @@
   "manifest_version": 3,
   "name": "DebridRelay Download Manager",
   "short_name": "DebridRelay",
-  "version": "1.1.0",
-  "description": "Catch browser downloads & web videos with up to 32x multi-connection speed, HLS support, session cookies, pause/resume, and magnet cloud relay in DebridRelay.",
+  "version": "1.2.0",
+  "description": "Route browser downloads & web videos to DebridRelay with 32x multi-connection speed, HLS support, and pause/resume.",
+  "homepage_url": "https://github.com/AbdullahAlsubhi/DebridRelay",
   "browser_specific_settings": {
     "gecko": {
       "id": "extension@debridrelay.app",
@@ -49,13 +50,17 @@
     "default_title": "DebridRelay Download Manager",
     "default_popup": "popup.html",
     "default_icon": {
+      "16": "icons/icon16.png",
       "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
       "64": "icons/icon64.png",
       "128": "icons/icon128.png"
     }
   },
   "icons": {
+    "16": "icons/icon16.png",
     "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
     "64": "icons/icon64.png",
     "128": "icons/icon128.png"
   }

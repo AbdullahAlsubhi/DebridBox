@@ -2005,6 +2005,15 @@ pub async fn regenerate_browser_bridge_token(
 }
 
 #[tauri::command]
+pub async fn respond_browser_pair_request(
+    bridge: State<'_, crate::browser_bridge::BrowserBridgeState>,
+    request_id: String,
+    approve: bool,
+) -> CmdResult<bool> {
+    Ok(bridge.respond_pair_request(&request_id, approve).await)
+}
+
+#[tauri::command]
 pub fn get_autostart_enabled() -> CmdResult<bool> {
     #[cfg(target_os = "windows")]
     {

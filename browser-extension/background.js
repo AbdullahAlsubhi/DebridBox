@@ -1,4 +1,4 @@
-// DebridRelay Browser Integration v1.1.0 — Manifest V3 Background Worker
+// DebridRelay Browser Integration v1.2.0 — Manifest V3 Background Worker
 // Works in Chrome, Edge, Brave, Opera, Vivaldi (Service Worker) & Firefox (MV3 Event Page).
 
 const ext = globalThis.browser ?? globalThis.chrome;
@@ -137,22 +137,25 @@ async function bridgeFetch(endpoint, path, options = {}, timeoutMs = 1800) {
   }
 }
 
+function detectBrowserName() {
+  const ua = String(navigator.userAgent || "");
+  if (!IS_CHROMIUM || /Firefox\//i.test(ua)) return "Firefox";
+  if (/Edg\//i.test(ua)) return "Microsoft Edge";
+  if (/OPR\//i.test(ua)) return "Opera";
+  if (/Vivaldi\//i.test(ua)) return "Vivaldi";
+  if (globalThis.navigator?.brave) return "Brave";
+  return "Chrome";
+}
+
 async function pingBridge(settings) {
   const endpoint = await resolveBridgeEndpoint(settings);
-  if (!endpoint.token) {
-    return {
-      connected: false,
-      authError: true,
-      enabledInApp: false,
-      port: endpoint.port,
-      error: "Missing bridge token — open DebridRelay Settings -> Downloads -> Browser Extension.",
-    };
-  }
   const res = await bridgeFetch(endpoint, "/api/v1/ping", { method: "GET" }, 1200);
   if (res.ok && res.data?.ok) {
     return {
       connected: true,
       authError: false,
+      needsPair: false,
+      appRunning: true,
       enabledInApp: res.data.enabled !== false,
       version: res.data.version || "",
       activeDownloads: Number(res.data.active_downloads || 0),
@@ -161,21 +164,78 @@ async function pingBridge(settings) {
     };
   }
   if (res.status === 401 || res.status === 403) {
+    const canAutoPair = Boolean(res.data?.needs_pair || res.status === 401);
     return {
       connected: false,
       authError: true,
+      needsPair: canAutoPair,
+      appRunning: true,
       enabledInApp: false,
       port: endpoint.port,
-      error: "Token mismatch — update token from DebridRelay Settings.",
+      error: endpoint.token
+        ? "Token mismatch — click Connect to pair with DebridRelay."
+        : "Not paired yet — click Connect, then click Allow in DebridRelay.",
     };
   }
   return {
     connected: false,
-    authError: false,
+    authError: !endpoint.token,
+    needsPair: !endpoint.token,
+    appRunning: false,
     enabledInApp: false,
     port: endpoint.port,
     error: "DebridRelay is not running (browser downloads active).",
   };
+}
+
+async function startOneClickPairing(settings) {
+  const endpoint = await resolveBridgeEndpoint(settings);
+  const req = await bridgeFetch(
+    { ...endpoint, token: "" },
+    "/api/v1/pair/request",
+    {
+      method: "POST",
+      body: JSON.stringify({ browser: detectBrowserName() }),
+    },
+    3000
+  );
+  if (!req.ok || !req.data?.request_id) {
+    return {
+      ok: false,
+      status: "unavailable",
+      error:
+        req.data?.error ||
+        (req.status === 404
+          ? "Update DebridRelay desktop to v0.14.1+ or paste the token from Settings."
+          : "Open DebridRelay desktop app first, then click Connect."),
+    };
+  }
+
+  const reqId = req.data.request_id;
+  const deadline = Date.now() + 65000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 600));
+    const poll = await bridgeFetch(
+      { ...endpoint, token: "" },
+      `/api/v1/pair/poll?id=${encodeURIComponent(reqId)}`,
+      { method: "GET" },
+      2500
+    );
+    if (!poll.ok || !poll.data) continue;
+    if (poll.data.status === "approved" && typeof poll.data.token === "string" && poll.data.token) {
+      const next = await saveStoredSettings({
+        customToken: poll.data.token,
+        customPort: Number(poll.data.port) >= 1024 ? Number(poll.data.port) : endpoint.port,
+      });
+      const status = await pingBridge(next);
+      await updateBadgeFromStatus(next, status);
+      return { ok: true, status: "approved", settings: next, bridgeStatus: status };
+    }
+    if (poll.data.status === "denied") {
+      return { ok: false, status: "denied", error: "Connection request was denied in DebridRelay." };
+    }
+  }
+  return { ok: false, status: "timeout", error: "Pairing timed out — click Connect to try again." };
 }
 
 async function updateTabVideoBadge(tabId) {
@@ -318,12 +378,28 @@ function isNoisySegmentUrl(rawUrl) {
   return false;
 }
 
+function isRestrictedVideoHost(rawUrl) {
+  if (!IS_CHROMIUM) return false;
+  const host = extractHostname(rawUrl);
+  if (!host) return false;
+  return (
+    host === "youtube.com" ||
+    host.endsWith(".youtube.com") ||
+    host === "youtu.be" ||
+    host === "googlevideo.com" ||
+    host.endsWith(".googlevideo.com")
+  );
+}
+
 function classifyMediaResponse(details) {
   if (!details || typeof details.tabId !== "number" || details.tabId < 0) return null;
   const url = details.url || "";
   if (!isHttpUrl(url)) return null;
   const host = extractHostname(url);
   if (host === "127.0.0.1" || host === "localhost") return null;
+  if (isRestrictedVideoHost(url) || isRestrictedVideoHost(tabUrlMap.get(details.tabId) || "")) {
+    return null;
+  }
   if (isNoisySegmentUrl(url)) return null;
 
   const status = Number(details.statusCode || 0);
@@ -409,6 +485,12 @@ function getTabVideosList(tabId) {
 
 async function addDetectedMedia(tabId, entry) {
   if (typeof tabId !== "number" || tabId < 0 || !isHttpUrl(entry.url)) return;
+  if (
+    isRestrictedVideoHost(entry.url) ||
+    isRestrictedVideoHost(entry.referrer || tabUrlMap.get(tabId) || "")
+  ) {
+    return;
+  }
   let bucket = tabMediaMap.get(tabId);
   if (!bucket) {
     bucket = new Map();
@@ -938,6 +1020,13 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const status = await pingBridge(next);
         await updateBadgeFromStatus(next, status);
         sendResponse({ ok: true, settings: next, status });
+        return;
+      }
+
+      if (msg?.type === "startPairing") {
+        const { settings } = await getStoredSettings();
+        const result = await startOneClickPairing(settings);
+        sendResponse(result);
         return;
       }
 

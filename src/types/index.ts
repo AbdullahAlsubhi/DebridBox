@@ -482,6 +482,12 @@ export interface BrowserCapturedEvent {
   host: string | null;
 }
 
+export interface BrowserPairRequestEvent {
+  request_id: string;
+  browser: string;
+  origin: string;
+}
+
 export type NavTab = "home" | "search" | "cloud" | "downloads" | "watchlist" | "settings";
 
 export interface ToastItem {

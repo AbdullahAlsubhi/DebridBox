@@ -888,4 +888,7 @@ export const AR: Record<TranslationKey, string> = {
   "downloads.integrity.verifiedToast": "تم التحقق من سلامة الملف",
   "downloads.integrity.mismatchToast": "تم اكتشاف عدم تطابق في سلامة الملف",
   "downloads.integrity.packSummary": "تم التحقق من {verified}/{total} • غير متطابق: {mismatch}",
+  "banner.pairRequest": "إضافة {browser} تطلب الاتصال بـ DebridRelay",
+  "common.deny": "رفض",
+  "toast.browserPaired": "تم ربط إضافة المتصفح بنجاح",
 };

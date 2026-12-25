@@ -886,6 +886,9 @@ export const EN = {
   "downloads.integrity.verifiedToast": "File integrity verified",
   "downloads.integrity.mismatchToast": "File integrity mismatch detected",
   "downloads.integrity.packSummary": "{verified}/{total} verified • {mismatch} mismatch",
+  "banner.pairRequest": "{browser} extension wants to connect to DebridRelay",
+  "common.deny": "Deny",
+  "toast.browserPaired": "Browser extension connected",
 } as const;
 
 export type TranslationKey = keyof typeof EN;

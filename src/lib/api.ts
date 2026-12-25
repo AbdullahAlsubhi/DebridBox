@@ -10,6 +10,7 @@ import type {
   AppSettings,
   BrowserBridgeStatus,
   BrowserCapturedEvent,
+  BrowserPairRequestEvent,
   ChecksumResult,
   CloudItem,
   CloudItemKind,
@@ -394,6 +395,12 @@ export const api = {
     handler: (evt: BrowserCapturedEvent) => void
   ): Promise<UnlistenFn> =>
     listen<BrowserCapturedEvent>("browser:captured", (e) => handler(e.payload)),
+  onBrowserPairRequest: (
+    handler: (evt: BrowserPairRequestEvent) => void
+  ): Promise<UnlistenFn> =>
+    listen<BrowserPairRequestEvent>("browser:pair-request", (e) => handler(e.payload)),
+  respondBrowserPairRequest: (requestId: string, approve: boolean) =>
+    invoke<boolean>("respond_browser_pair_request", { requestId, approve }),
   getAutostartEnabled: () => invoke<boolean>("get_autostart_enabled"),
   setAutostartEnabled: (enabled: boolean) =>
     invoke<boolean>("set_autostart_enabled", { enabled }),

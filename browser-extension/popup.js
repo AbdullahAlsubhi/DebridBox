@@ -7,6 +7,9 @@ const activeBanner = document.getElementById("active-banner");
 const activeText = document.getElementById("active-text");
 const warnBanner = document.getElementById("warn-banner");
 const warnText = document.getElementById("warn-text");
+const pairBanner = document.getElementById("pair-banner");
+const pairText = document.getElementById("pair-text");
+const btnPair = document.getElementById("btn-pair");
 const permBanner = document.getElementById("perm-banner");
 const btnGrantPerms = document.getElementById("btn-grant-perms");
 const videosCard = document.getElementById("videos-card");
@@ -46,6 +49,7 @@ function renderStatus(status, enabled) {
   statusPill.classList.remove("online", "paused", "offline");
   warnBanner.classList.add("hidden");
   activeBanner.classList.add("hidden");
+  pairBanner.classList.add("hidden");
 
   if (!enabled) {
     statusPill.classList.add("paused");
@@ -66,16 +70,25 @@ function renderStatus(status, enabled) {
     statusText.textContent = "Disabled in App";
     warnBanner.classList.remove("hidden");
     warnText.textContent = "Browser integration is turned off in DebridRelay Settings.";
-  } else if (status?.authError) {
+  } else if (status?.needsPair && status?.appRunning) {
+    statusPill.classList.add("paused");
+    statusText.textContent = "Pair Required";
+    pairBanner.classList.remove("hidden");
+    pairText.textContent = "Click Connect, then Allow in DebridRelay";
+    btnPair.disabled = false;
+    btnPair.textContent = "Connect";
+  } else if (status?.authError && status?.appRunning) {
     statusPill.classList.add("offline");
     statusText.textContent = "Token Error";
-    warnBanner.classList.remove("hidden");
-    warnText.textContent = status.error || "Token mismatch — copy token from DebridRelay Settings.";
+    pairBanner.classList.remove("hidden");
+    pairText.textContent = "Token mismatch — reconnect with DebridRelay";
+    btnPair.disabled = false;
+    btnPair.textContent = "Connect";
   } else {
     statusPill.classList.add("offline");
     statusText.textContent = "App Closed";
     warnBanner.classList.remove("hidden");
-    warnText.textContent = "DebridRelay isn't running — downloads will use your browser normally.";
+    warnText.textContent = "Open DebridRelay desktop app to connect (browser downloads active).";
   }
 }
 
@@ -198,6 +211,20 @@ async function checkHostPermissions() {
     permBanner.classList.add("hidden");
   }
 }
+
+btnPair.addEventListener("click", async () => {
+  btnPair.disabled = true;
+  btnPair.textContent = "Click Allow…";
+  pairText.textContent = "Approve the prompt inside DebridRelay";
+  const res = await sendMsg({ type: "startPairing" });
+  if (res?.ok) {
+    await refresh();
+  } else {
+    btnPair.disabled = false;
+    btnPair.textContent = "Retry";
+    pairText.textContent = res?.error || "Pairing failed — try again";
+  }
+});
 
 btnGrantPerms.addEventListener("click", async () => {
   try {

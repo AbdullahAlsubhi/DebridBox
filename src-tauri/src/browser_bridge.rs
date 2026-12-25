@@ -1,11 +1,13 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use tokio::sync::RwLock;
 
-use debrid_core::models::DEFAULT_BROWSER_BRIDGE_PORT;
+use debrid_core::models::{generate_bridge_token, DEFAULT_BROWSER_BRIDGE_PORT};
 use debrid_core::AppEngine;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,6 +28,30 @@ pub struct BrowserCapturedEvent {
     pub host: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct BrowserPairRequestEvent {
+    pub request_id: String,
+    pub browser: String,
+    pub origin: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairDecision {
+    Pending,
+    Approved,
+    Denied,
+}
+
+#[derive(Debug, Clone)]
+struct PairEntry {
+    origin: String,
+    browser: String,
+    created_at: Instant,
+    decision: PairDecision,
+}
+
+const PAIR_REQUEST_TTL: Duration = Duration::from_secs(90);
+
 #[derive(Clone)]
 pub struct BrowserBridgeState {
     inner: Arc<RwLock<BridgeRuntime>>,
@@ -37,6 +63,7 @@ struct BridgeRuntime {
     extension_dir: PathBuf,
     firefox_extension_dir: PathBuf,
     error: Option<String>,
+    pending_pairs: HashMap<String, PairEntry>,
 }
 
 impl BrowserBridgeState {
@@ -49,7 +76,85 @@ impl BrowserBridgeState {
                 extension_dir,
                 firefox_extension_dir,
                 error: None,
+                pending_pairs: HashMap::new(),
             })),
+        }
+    }
+
+    pub async fn create_pair_request(&self, origin: String, browser: String) -> (String, String) {
+        let mut rt = self.inner.write().await;
+        rt.pending_pairs
+            .retain(|_, entry| entry.created_at.elapsed() < PAIR_REQUEST_TTL);
+        if let Some((existing_id, existing)) = rt
+            .pending_pairs
+            .iter_mut()
+            .find(|(_, e)| e.origin == origin && e.decision == PairDecision::Pending)
+        {
+            existing.created_at = Instant::now();
+            if !browser.is_empty() {
+                existing.browser = browser;
+            }
+            return (existing_id.clone(), existing.browser.clone());
+        }
+        let id = generate_bridge_token();
+        let clean_browser = if browser.trim().is_empty() {
+            if origin.to_ascii_lowercase().starts_with("moz-extension://") {
+                "Firefox".to_string()
+            } else {
+                "Browser".to_string()
+            }
+        } else {
+            browser.trim().chars().take(40).collect()
+        };
+        rt.pending_pairs.insert(
+            id.clone(),
+            PairEntry {
+                origin,
+                browser: clean_browser.clone(),
+                created_at: Instant::now(),
+                decision: PairDecision::Pending,
+            },
+        );
+        (id, clean_browser)
+    }
+
+    pub async fn respond_pair_request(&self, request_id: &str, approve: bool) -> bool {
+        let mut rt = self.inner.write().await;
+        rt.pending_pairs
+            .retain(|_, entry| entry.created_at.elapsed() < PAIR_REQUEST_TTL);
+        if let Some(entry) = rt.pending_pairs.get_mut(request_id) {
+            entry.decision = if approve {
+                PairDecision::Approved
+            } else {
+                PairDecision::Denied
+            };
+            entry.created_at = Instant::now();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub async fn poll_pair_request(&self, request_id: &str, origin: &str) -> PairDecision {
+        let mut rt = self.inner.write().await;
+        rt.pending_pairs
+            .retain(|_, entry| entry.created_at.elapsed() < PAIR_REQUEST_TTL);
+        let Some(entry) = rt.pending_pairs.get(request_id) else {
+            return PairDecision::Denied;
+        };
+        if entry.origin != origin {
+            return PairDecision::Denied;
+        }
+        match entry.decision {
+            PairDecision::Pending => PairDecision::Pending,
+            PairDecision::Approved => {
+                rt.pending_pairs.remove(request_id);
+                PairDecision::Approved
+            }
+            PairDecision::Denied => {
+                rt.pending_pairs.remove(request_id);
+                PairDecision::Denied
+            }
         }
     }
 
@@ -105,7 +210,11 @@ const EXT_POPUP_CSS: &str = include_str!("../../browser-extension/popup.css");
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const EXT_POPUP_JS: &str = include_str!("../../browser-extension/popup.js");
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+const EXT_ICON_16: &[u8] = include_bytes!("../../browser-extension/icons/icon16.png");
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const EXT_ICON_32: &[u8] = include_bytes!("../../browser-extension/icons/icon32.png");
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const EXT_ICON_48: &[u8] = include_bytes!("../../browser-extension/icons/icon48.png");
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const EXT_ICON_64: &[u8] = include_bytes!("../../browser-extension/icons/icon64.png");
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -131,7 +240,9 @@ pub fn sync_extension_files(extension_dir: &Path, port: u16, token: &str) -> std
         std::fs::write(dir.join("popup.css"), EXT_POPUP_CSS.as_bytes())?;
         std::fs::write(dir.join("popup.js"), EXT_POPUP_JS.as_bytes())?;
         std::fs::write(dir.join("bridge-config.json"), config_json.as_bytes())?;
+        std::fs::write(icons_dir.join("icon16.png"), EXT_ICON_16)?;
         std::fs::write(icons_dir.join("icon32.png"), EXT_ICON_32)?;
+        std::fs::write(icons_dir.join("icon48.png"), EXT_ICON_48)?;
         std::fs::write(icons_dir.join("icon64.png"), EXT_ICON_64)?;
         std::fs::write(icons_dir.join("icon128.png"), EXT_ICON_128)?;
         Ok(())
@@ -219,9 +330,17 @@ mod server {
 
     use debrid_core::AppEngine;
 
-    use super::BrowserCapturedEvent;
+    use super::{
+        BrowserBridgeState, BrowserCapturedEvent, BrowserPairRequestEvent, PairDecision,
+    };
 
     const MAX_REQUEST_BYTES: usize = 256 * 1024;
+
+    #[derive(Debug, Deserialize, Default)]
+    struct BrowserPairPayload {
+        #[serde(default)]
+        browser: String,
+    }
 
     #[derive(Debug, Deserialize)]
     struct BrowserDownloadPayload {
@@ -408,6 +527,123 @@ mod server {
         };
 
         let settings = engine.get_settings().unwrap_or_default();
+        let body_slice = &buf[end..buf.len().min(end + content_length)];
+
+        // One-click pairing flow for store-installed extensions (read-only package without pre-baked token).
+        // Strictly restricted to `chrome-extension://` / `moz-extension://` / `extension://` origins AND
+        // requires explicit user click on "Allow" inside the DebridRelay desktop window!
+        if path == "/api/v1/pair/request" && method.eq_ignore_ascii_case("POST") {
+            let Some(orig) = cors_origin else {
+                write_response(
+                    &mut socket,
+                    403,
+                    "Forbidden",
+                    r#"{"ok":false,"error":"Extension origin required for pairing"}"#,
+                    None,
+                )
+                .await;
+                return;
+            };
+            if !settings.browser_integration_enabled {
+                write_response(
+                    &mut socket,
+                    503,
+                    "Service Unavailable",
+                    r#"{"ok":false,"error":"Browser integration is disabled in DebridRelay"}"#,
+                    cors_origin,
+                )
+                .await;
+                return;
+            }
+            let Some(bridge) = app.try_state::<BrowserBridgeState>() else {
+                write_response(
+                    &mut socket,
+                    503,
+                    "Service Unavailable",
+                    r#"{"ok":false,"error":"Bridge state unavailable"}"#,
+                    cors_origin,
+                )
+                .await;
+                return;
+            };
+            let payload: BrowserPairPayload =
+                serde_json::from_slice(body_slice).unwrap_or_default();
+            let (request_id, browser_label) = bridge
+                .create_pair_request(orig.to_string(), payload.browser)
+                .await;
+            let _ = app.emit(
+                "browser:pair-request",
+                &BrowserPairRequestEvent {
+                    request_id: request_id.clone(),
+                    browser: browser_label,
+                    origin: orig.to_string(),
+                },
+            );
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+            let resp = serde_json::json!({
+                "ok": true,
+                "request_id": request_id,
+                "status": "pending",
+            })
+            .to_string();
+            write_response(&mut socket, 200, "OK", &resp, cors_origin).await;
+            return;
+        }
+
+        if path == "/api/v1/pair/poll" && method.eq_ignore_ascii_case("GET") {
+            let Some(orig) = cors_origin else {
+                write_response(
+                    &mut socket,
+                    403,
+                    "Forbidden",
+                    r#"{"ok":false,"error":"Extension origin required"}"#,
+                    None,
+                )
+                .await;
+                return;
+            };
+            let query = raw_path.split_once('?').map(|(_, q)| q).unwrap_or("");
+            let req_id = query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("id="))
+                .unwrap_or("")
+                .trim();
+            let Some(bridge) = app.try_state::<BrowserBridgeState>() else {
+                write_response(
+                    &mut socket,
+                    503,
+                    "Service Unavailable",
+                    r#"{"ok":false,"error":"Bridge state unavailable"}"#,
+                    cors_origin,
+                )
+                .await;
+                return;
+            };
+            let resp = match bridge.poll_pair_request(req_id, orig).await {
+                PairDecision::Pending => serde_json::json!({
+                    "ok": true,
+                    "status": "pending",
+                }),
+                PairDecision::Approved => serde_json::json!({
+                    "ok": true,
+                    "status": "approved",
+                    "token": settings.browser_bridge_token,
+                    "port": settings.browser_bridge_port,
+                }),
+                PairDecision::Denied => serde_json::json!({
+                    "ok": true,
+                    "status": "denied",
+                }),
+            }
+            .to_string();
+            write_response(&mut socket, 200, "OK", &resp, cors_origin).await;
+            return;
+        }
+
         let supplied_token = headers
             .get("x-debridrelay-token")
             .map(|s| s.as_str())
@@ -417,14 +653,12 @@ mod server {
                 &mut socket,
                 401,
                 "Unauthorized",
-                r#"{"ok":false,"error":"Invalid pairing token"}"#,
+                r#"{"ok":false,"error":"Invalid pairing token","needs_pair":true,"app":"DebridRelay"}"#,
                 cors_origin,
             )
             .await;
             return;
         }
-
-        let body_slice = &buf[end..buf.len().min(end + content_length)];
 
         match (method, path) {
             ("GET", "/api/v1/ping") => {

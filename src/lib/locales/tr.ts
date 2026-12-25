@@ -888,4 +888,7 @@ export const TR: Record<TranslationKey, string> = {
   "downloads.integrity.verifiedToast": "Dosya bütünlüğü doğrulandı",
   "downloads.integrity.mismatchToast": "Dosya bütünlüğü uyuşmazlığı tespit edildi",
   "downloads.integrity.packSummary": "{verified}/{total} doğrulandı • {mismatch} uyuşmazlık",
+  "banner.pairRequest": "{browser} uzantısı DebridRelay'e bağlanmak istiyor",
+  "common.deny": "Reddet",
+  "toast.browserPaired": "Tarayıcı uzantısı bağlandı",
 };

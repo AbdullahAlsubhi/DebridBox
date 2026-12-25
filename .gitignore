@@ -22,3 +22,5 @@ src-tauri/gen/android/app/src/main/assets/
 *.rpm
 .DS_Store
 Thumbs.db
+
+browser-extension-dist/

@@ -888,4 +888,7 @@ export const ES: Record<TranslationKey, string> = {
   "downloads.integrity.verifiedToast": "Integridad del archivo verificada",
   "downloads.integrity.mismatchToast": "Error de integridad detectado",
   "downloads.integrity.packSummary": "{verified}/{total} verificados • {mismatch} con error",
+  "banner.pairRequest": "La extensión de {browser} quiere conectarse a DebridRelay",
+  "common.deny": "Rechazar",
+  "toast.browserPaired": "Extensión del navegador conectada",
 };

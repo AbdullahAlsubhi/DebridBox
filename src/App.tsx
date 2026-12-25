@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Download, Loader2, ShieldAlert, X } from "lucide-react";
+import { Download, Loader2, Plug, ShieldAlert, X } from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
 import { ToastContainer } from "./components/ToastContainer";
 import { FilePickerModal } from "./components/FilePickerModal";
@@ -44,6 +44,7 @@ import {
 import type {
   AccountView,
   AppSettings,
+  BrowserPairRequestEvent,
   ClipboardMatch,
   CloudItem,
   DownloadsSnapshot,
@@ -139,6 +140,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("home");
   const [platformInfo, setPlatformInfo] = useState<PlatformInfo | null>(null);
   const [storageBannerDismissed, setStorageBannerDismissed] = useState(false);
+  const [pairRequest, setPairRequest] = useState<BrowserPairRequestEvent | null>(null);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const isAndroid = platformInfo ? platformInfo.os === "android" : INITIAL_IS_ANDROID;
   const tabHistoryRef = useRef<NavTab[]>([]);
@@ -538,6 +540,7 @@ export default function App() {
     let unlistenCompleted: (() => void) | null = null;
     let unlistenWatch: (() => void) | null = null;
     let unlistenBrowser: (() => void) | null = null;
+    let unlistenPair: (() => void) | null = null;
 
     api
       .onDownloadsUpdate((snap) => setDownloads(snap))
@@ -592,6 +595,15 @@ export default function App() {
       })
       .catch(() => {});
 
+    api
+      .onBrowserPairRequest((evt) => {
+        setPairRequest(evt);
+      })
+      .then((fn) => {
+        unlistenPair = fn;
+      })
+      .catch(() => {});
+
     return () => {
       window.clearTimeout(splashMaxTimer);
       if (minDelayTimer !== null) window.clearTimeout(minDelayTimer);
@@ -600,6 +612,7 @@ export default function App() {
       if (unlistenCompleted) unlistenCompleted();
       if (unlistenWatch) unlistenWatch();
       if (unlistenBrowser) unlistenBrowser();
+      if (unlistenPair) unlistenPair();
     };
   }, [refreshPlatformInfo, refreshAccounts, refreshEngines, refreshCloud, notify]);
 
@@ -1251,6 +1264,52 @@ export default function App() {
                 className="min-h-[34px] rounded-lg px-2 py-1 text-[11px] text-amber-200/80"
               >
                 {translate(appLang, "common.later")}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {pairRequest && (
+          <div className="db-banner-enter shrink-0 flex items-center justify-between gap-2.5 border-b border-[#E78A4E]/35 bg-[#E78A4E]/12 px-3.5 py-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0 text-[#EAE0CC]">
+              <Plug className="h-4 w-4 text-[#E78A4E] shrink-0" />
+              <span className="truncate font-medium">
+                {translate(appLang, "banner.pairRequest", { browser: pairRequest.browser })}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const req = pairRequest;
+                  setPairRequest(null);
+                  api
+                    .respondBrowserPairRequest(req.request_id, true)
+                    .then(() => {
+                      notify(
+                        "success",
+                        translate(getActiveLanguage(), "toast.browserPaired"),
+                        req.browser
+                      );
+                    })
+                    .catch((err) => {
+                      notify("error", translate(getActiveLanguage(), "toast.actionFailed"), String(err));
+                    });
+                }}
+                className="db-press min-h-[30px] rounded-lg bg-[#E78A4E] hover:bg-[#F09B63] px-3 py-1 text-[11px] font-semibold text-[#1B1B1E] cursor-pointer"
+              >
+                {translate(appLang, "common.allow")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const req = pairRequest;
+                  setPairRequest(null);
+                  api.respondBrowserPairRequest(req.request_id, false).catch(() => {});
+                }}
+                className="min-h-[30px] rounded-lg border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.09] px-2.5 py-1 text-[11px] text-slate-300 cursor-pointer"
+              >
+                {translate(appLang, "common.deny")}
               </button>
             </div>
           </div>
