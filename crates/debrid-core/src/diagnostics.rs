@@ -223,6 +223,9 @@ pub fn build_debug_report(
     if !settings.media_server_token.is_empty() {
         secrets.push(settings.media_server_token.clone());
     }
+    if !settings.browser_bridge_token.is_empty() {
+        secrets.push(settings.browser_bridge_token.clone());
+    }
     if let Ok(user) = std::env::var("USERNAME").or_else(|_| std::env::var("USER")) {
         if user.len() >= 3 {
             secrets.push(user);
@@ -385,8 +388,8 @@ mod tests {
         let sample = concat!(
             "GET https://store-012.tb-cdn.st/dltok/secret-path-123/file.mkv?token=abc999&apikey=MYSECRETKEY12345 ",
             "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig ",
-            "Path: C:\\Users\\Alice\\Downloads\\The.Batman.2022.1080p.REMUX.mkv ",
-            "Linux: /home/alice/videos/episode.srt"
+            "Path: C:\\Users\\Abood\\Downloads\\The.Batman.2022.1080p.REMUX.mkv ",
+            "Linux: /home/abood/videos/episode.srt"
         );
         let secrets = vec![
             "MYSECRETKEY12345".to_string(),
@@ -397,8 +400,8 @@ mod tests {
         assert!(!hidden.contains("MYSECRETKEY12345"));
         assert!(!hidden.contains("abc999"));
         assert!(!hidden.contains("secret-path-123"));
-        assert!(!hidden.contains("Alice"));
-        assert!(!hidden.contains("alice"));
+        assert!(!hidden.contains("Abood"));
+        assert!(!hidden.contains("abood"));
         assert!(!hidden.contains("The.Batman"));
         assert!(!hidden.contains("episode.srt"));
         assert!(hidden.contains("https://store-012.tb-cdn.st/<REDACTED_PATH>"));
@@ -407,7 +410,7 @@ mod tests {
 
         let shown = redact_text(sample, &secrets, true);
         assert!(!shown.contains("MYSECRETKEY12345"));
-        assert!(!shown.contains("Alice"));
+        assert!(!shown.contains("Abood"));
         assert!(shown.contains("The.Batman.2022.1080p.REMUX.mkv"));
     }
 }

@@ -132,6 +132,10 @@ impl TorBoxProvider {
                     short_name: short,
                     size: f.size.max(0) as u64,
                     direct_link: None,
+                    md5: f
+                        .md5
+                        .map(|m| m.trim().to_ascii_lowercase())
+                        .filter(|m| !m.is_empty()),
                 }
             })
             .collect();
@@ -204,6 +208,10 @@ impl TorBoxProvider {
                     short_name: short,
                     size: f.size.max(0) as u64,
                     direct_link: None,
+                    md5: f
+                        .md5
+                        .map(|m| m.trim().to_ascii_lowercase())
+                        .filter(|m| !m.is_empty()),
                 }
             })
             .collect();
@@ -660,6 +668,8 @@ struct TbFileItem {
     name: String,
     size: i64,
     short_name: Option<String>,
+    #[serde(default)]
+    md5: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

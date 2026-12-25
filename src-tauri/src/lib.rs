@@ -1,4 +1,5 @@
 pub mod android_bridge;
+pub mod browser_bridge;
 mod commands;
 
 #[cfg(not(target_os = "android"))]
@@ -161,7 +162,11 @@ fn format_bytes_short(bytes: u64) -> String {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn create_main_window(app: &tauri::App, log_path: &Path) -> tauri::Result<tauri::WebviewWindow> {
+fn create_main_window(
+    app: &tauri::App,
+    log_path: &Path,
+    _start_minimized: bool,
+) -> tauri::Result<tauri::WebviewWindow> {
     log_line(log_path, "Creating mobile main webview window");
     let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into())).build()?;
     log_line(log_path, "Mobile main webview window built successfully!");
@@ -169,7 +174,11 @@ fn create_main_window(app: &tauri::App, log_path: &Path) -> tauri::Result<tauri:
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn create_main_window(app: &tauri::App, log_path: &Path) -> tauri::Result<tauri::WebviewWindow> {
+fn create_main_window(
+    app: &tauri::App,
+    log_path: &Path,
+    start_minimized: bool,
+) -> tauri::Result<tauri::WebviewWindow> {
     let local_data = app
         .path()
         .app_local_data_dir()
@@ -202,14 +211,16 @@ fn create_main_window(app: &tauri::App, log_path: &Path) -> tauri::Result<tauri:
             .decorations(true)
             .background_color(tauri::window::Color(27, 27, 30, 255))
             .visible(false)
-            .focused(true)
+            .focused(!start_minimized)
             .data_directory(data_dir.clone())
             .on_page_load(move |window, payload| {
                 log_line(
                     &log_load,
                     &format!("Page load {:?}: {}", payload.event(), payload.url()),
                 );
-                if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                if !start_minimized
+                    && matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
+                {
                     let _ = window.show();
                     let _ = window.unminimize();
                     let _ = window.set_focus();
@@ -218,17 +229,26 @@ fn create_main_window(app: &tauri::App, log_path: &Path) -> tauri::Result<tauri:
 
         match builder.build() {
             Ok(win) => {
-                log_line(log_path, "Main window built successfully (revealing once splash paints)!");
+                log_line(
+                    log_path,
+                    if start_minimized {
+                        "Main window built hidden in tray (--minimized)."
+                    } else {
+                        "Main window built successfully (revealing once splash paints)!"
+                    },
+                );
                 // Safety net: ensure window is always shown within 650ms even on slow machines
-                let fallback_win = win.clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(650)).await;
-                    if !fallback_win.is_visible().unwrap_or(true) {
-                        let _ = fallback_win.show();
-                        let _ = fallback_win.unminimize();
-                        let _ = fallback_win.set_focus();
-                    }
-                });
+                if !start_minimized {
+                    let fallback_win = win.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+                        if !fallback_win.is_visible().unwrap_or(true) {
+                            let _ = fallback_win.show();
+                            let _ = fallback_win.unminimize();
+                            let _ = fallback_win.set_focus();
+                        }
+                    });
+                }
 
                 let log_evt = log_path.to_path_buf();
                 let win_handle = win.clone();
@@ -427,6 +447,9 @@ pub fn run() {
         .setup(move |app| {
             app.manage(ExitGuard(AtomicBool::new(false)));
             let cold_args: Vec<String> = std::env::args().skip(1).collect();
+            let start_minimized = cold_args
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case("--minimized"));
             let initial_intakes = extract_intake_from_args(&cold_args);
             app.manage(PendingIntake(Mutex::new(initial_intakes)));
             android_bridge::init();
@@ -829,14 +852,24 @@ fn migrate_legacy_data_dir(app_data: &Path, log_path: &Path) {
                 }
             });
 
+            let initial_bridge_port = engine
+                .get_settings()
+                .map(|s| s.browser_bridge_port)
+                .unwrap_or(debrid_core::models::DEFAULT_BROWSER_BRIDGE_PORT);
+            let extension_dir = browser_bridge::resolve_extension_dir(&app_data);
+            let bridge_state =
+                browser_bridge::BrowserBridgeState::new(extension_dir, initial_bridge_port);
+
             app.manage(engine);
+            app.manage(bridge_state.clone());
+            browser_bridge::spawn_bridge(app.handle().clone(), bridge_state);
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if let Err(e) = setup_system_tray(app) {
                 log_line(&setup_log, &format!("System tray init warning: {e}"));
             }
 
-            if let Err(e) = create_main_window(app, &setup_log) {
+            if let Err(e) = create_main_window(app, &setup_log, start_minimized) {
                 let msg = format!(
                     "Failed to initialize the DebridRelay window (WebView2):\n\n{e}\n\nTry closing any existing DebridRelay process or running without Administrator elevation.\n\nLog: {}",
                     setup_log.display()
@@ -867,6 +900,7 @@ fn migrate_legacy_data_dir(app_data: &Path, log_path: &Path) {
             commands::get_hatchzip_status,
             commands::extract_download_archive,
             commands::verify_file_checksum,
+            commands::verify_download_integrity,
             commands::export_settings_bundle,
             commands::import_settings_bundle,
             commands::prepare_stream_subtitles,
@@ -948,6 +982,11 @@ fn migrate_legacy_data_dir(app_data: &Path, log_path: &Path) {
             commands::check_watch_item,
             commands::check_all_watch_items,
             commands::test_media_server_rescan,
+            commands::get_browser_bridge_status,
+            commands::open_browser_extension_folder,
+            commands::regenerate_browser_bridge_token,
+            commands::get_autostart_enabled,
+            commands::set_autostart_enabled,
         ])
         .run(tauri::generate_context!());
 

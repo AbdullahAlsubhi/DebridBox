@@ -6,6 +6,7 @@ import {
   Download,
   Home,
   PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Search,
   Settings,
@@ -110,21 +111,49 @@ export const Sidebar = memo(function Sidebar({
       Date.parse(activeUserInfo.expires_at) <= Date.now()
   );
 
+  const providerInitials = activeAccount
+    ? activeAccount.provider === "tor_box"
+      ? "TB"
+      : activeAccount.provider === "real_debrid"
+      ? "RD"
+      : activeAccount.provider === "all_debrid"
+      ? "AD"
+      : "PM"
+    : "";
+
   return (
     <>
-      {/* Desktop Sidebar — Matte Graphite / Warm Sand / Warm Copper */}
-      {!hidden && (
-      <aside className="hidden md:flex md:w-60 shrink-0 flex-col border-e border-[#D4BE98]/12 bg-[#151518] select-none">
-        {/* Compact Brand Header + Hide Sidebar Button */}
-        <div className="flex items-center gap-2.5 px-3.5 pt-3.5 pb-1">
-          <BrandMark size={24} />
+      {/* Desktop Sidebar — Smoothly collapses in place into a sleek icon rail (LTR & Arabic RTL) */}
+      <aside
+        data-collapsed={hidden ? "true" : "false"}
+        className={`hidden md:flex shrink-0 flex-col border-e border-[#D4BE98]/12 bg-[#151518] select-none overflow-hidden transition-[width] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[width] ${
+          hidden ? "md:w-[68px]" : "md:w-60"
+        }`}
+      >
+        {/* Compact Brand Header + Collapse Button (Logo stays pinned in exact vertical column) */}
+        <div className="flex items-center h-12 px-[22px] pt-2 pb-1 gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              if (hidden && onToggleHidden) onToggleHidden();
+            }}
+            title={hidden ? t("sidebar.showTitle") : "DebridRelay"}
+            className={`inline-flex items-center justify-center shrink-0 ${
+              hidden ? "cursor-pointer hover:opacity-90" : "cursor-default"
+            }`}
+          >
+            <BrandMark size={24} />
+          </button>
           <span
             dir="ltr"
-            className="text-[13px] font-semibold tracking-tight text-[#EAE0CC] truncate"
+            aria-hidden={hidden}
+            className={`text-[13px] font-semibold tracking-tight text-[#EAE0CC] whitespace-nowrap overflow-hidden transition-[max-width,opacity] duration-200 ease-out ${
+              hidden ? "max-w-0 opacity-0" : "max-w-[140px] opacity-100"
+            }`}
           >
             DebridRelay
           </span>
-          {onToggleHidden && (
+          {onToggleHidden && !hidden && (
             <button
               type="button"
               onClick={onToggleHidden}
@@ -137,32 +166,59 @@ export const Sidebar = memo(function Sidebar({
           )}
         </div>
 
-        {/* Quick Add CTA */}
-        <div className="px-3 pt-2.5 pb-2.5">
+        {/* Quick Add CTA (keeps icon locked horizontally while smoothly collapsing to a crisp square) */}
+        <div className="px-3 pt-2 pb-2.5">
           <button
             type="button"
             onClick={onOpenQuickAdd}
-            className="db-press w-full flex items-center justify-center gap-2 rounded-lg bg-[#E78A4E] hover:bg-[#F09B63] active:bg-[#CF763C] px-3 py-2 text-xs font-semibold text-[#1B1B1E] cursor-pointer"
+            title={`${t("nav.addMagnetUrl")} (Ctrl+N)`}
+            aria-label={t("nav.addMagnetUrl")}
+            className={`db-press w-full h-9 flex items-center rounded-lg bg-[#E78A4E] hover:bg-[#F09B63] active:bg-[#CF763C] text-xs font-semibold text-[#1B1B1E] cursor-pointer transition-[padding,gap] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              hidden ? "justify-center px-0 gap-0" : "justify-start px-3 gap-2"
+            }`}
           >
             <Plus className="h-4 w-4 stroke-[2.25] shrink-0" />
-            <span className="truncate">{t("nav.addMagnetUrl")}</span>
-            <kbd className="ms-auto hidden lg:inline-block rounded bg-[#1B1B1E]/15 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-[#1B1B1E] shrink-0">
+            <span
+              aria-hidden={hidden}
+              className={`whitespace-nowrap overflow-hidden transition-[max-width,opacity] duration-200 ease-out ${
+                hidden ? "max-w-0 opacity-0" : "max-w-[135px] opacity-100"
+              }`}
+            >
+              {t("nav.addMagnetUrl")}
+            </span>
+            <kbd
+              aria-hidden={hidden}
+              className={`hidden lg:inline-block rounded bg-[#1B1B1E]/15 text-[10px] font-mono font-semibold text-[#1B1B1E] shrink-0 overflow-hidden transition-[max-width,opacity,padding] duration-200 ease-out ${
+                hidden ? "ms-0 max-w-0 opacity-0 px-0 py-0" : "ms-auto max-w-[52px] opacity-100 px-1.5 py-0.5"
+              }`}
+            >
               <span dir="ltr">Ctrl+N</span>
             </kbd>
           </button>
         </div>
 
-        {/* Navigation Links */}
-        <nav className="flex-1 px-2.5 py-1.5 space-y-1 overflow-y-auto">
+        {/* Navigation Links — Icons stay locked in place as sidebar smoothly collapses */}
+        <nav className="flex-1 px-3 py-1.5 space-y-1 overflow-y-auto overflow-x-hidden">
           {DESKTOP_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
+            const labelText = t(item.labelKey);
+            const collapsedTitle =
+              item.id === "cloud" && cloudCount > 0
+                ? `${labelText} (${cloudCount})`
+                : item.id === "downloads" && downloads.active_count > 0
+                ? `${labelText} (${downloads.active_count})`
+                : labelText;
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => onSelectTab(item.id)}
-                className={`db-press relative w-full flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium cursor-pointer ${
+                title={hidden ? collapsedTitle : undefined}
+                aria-label={labelText}
+                className={`db-press relative w-full h-10 flex items-center rounded-lg text-sm font-medium cursor-pointer transition-[background-color,color,border-color,padding,gap] duration-200 ${
+                  hidden ? "px-[13px] gap-0" : "px-3 gap-2.5"
+                } ${
                   isActive
                     ? "bg-[#E78A4E]/14 text-[#E78A4E] border border-[#E78A4E]/28"
                     : "text-[#99896E] hover:text-[#EAE0CC] hover:bg-[#D4BE98]/[0.05] border border-transparent"
@@ -175,26 +231,51 @@ export const Sidebar = memo(function Sidebar({
                   />
                 )}
                 <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{t(item.labelKey)}</span>
-                {item.id === "downloads" && downloads.active_count > 0 && (
-                  <span className="ms-auto inline-flex items-center rounded-full bg-[#E78A4E] px-2 py-0.5 text-[11px] font-bold text-[#1B1B1E] tabular-nums">
+                <span
+                  aria-hidden={hidden}
+                  className={`whitespace-nowrap overflow-hidden transition-[max-width,opacity] duration-200 ease-out ${
+                    hidden ? "max-w-0 opacity-0" : "max-w-[140px] opacity-100"
+                  }`}
+                >
+                  {labelText}
+                </span>
+
+                {/* Expanded trailing badges */}
+                {!hidden && item.id === "downloads" && downloads.active_count > 0 && (
+                  <span className="ms-auto inline-flex items-center rounded-full bg-[#E78A4E] px-2 py-0.5 text-[11px] font-bold text-[#1B1B1E] tabular-nums shrink-0">
                     {downloads.active_count}
                   </span>
                 )}
-                {item.id === "watchlist" && watchNewCount > 0 && (
-                  <span className="ms-auto inline-flex items-center rounded-full bg-[#E78A4E]/20 border border-[#E78A4E]/35 px-2 py-0.5 text-[10px] font-semibold text-[#E78A4E] tabular-nums">
+                {!hidden && item.id === "watchlist" && watchNewCount > 0 && (
+                  <span className="ms-auto inline-flex items-center rounded-full bg-[#E78A4E]/20 border border-[#E78A4E]/35 px-2 py-0.5 text-[10px] font-semibold text-[#E78A4E] tabular-nums shrink-0">
                     {watchNewCount}
                   </span>
                 )}
-                {item.id === "cloud" && cloudCount > 0 && (
-                  <span className="ms-auto text-[11px] text-[#766A56] tabular-nums">
+                {!hidden && item.id === "cloud" && cloudCount > 0 && (
+                  <span className="ms-auto text-[11px] text-[#766A56] tabular-nums shrink-0">
                     {cloudCount}
                   </span>
                 )}
-                {item.id === "settings" && updateAvailable && (
+                {!hidden && item.id === "settings" && updateAvailable && (
                   <span
                     title={t("nav.updateAvailable")}
-                    className="ms-auto h-2 w-2 rounded-full bg-[#E78A4E]"
+                    className="ms-auto h-2 w-2 rounded-full bg-[#E78A4E] shrink-0"
+                  />
+                )}
+
+                {/* Collapsed mini corner indicators */}
+                {hidden && item.id === "downloads" && downloads.active_count > 0 && (
+                  <span className="absolute top-1 end-1 h-4 min-w-4 rounded-full bg-[#E78A4E] px-1 text-[9px] font-bold text-[#1B1B1E] flex items-center justify-center tabular-nums">
+                    {downloads.active_count}
+                  </span>
+                )}
+                {hidden && item.id === "watchlist" && watchNewCount > 0 && (
+                  <span className="absolute top-1.5 end-1.5 h-2 w-2 rounded-full bg-[#E78A4E]" />
+                )}
+                {hidden && item.id === "settings" && updateAvailable && (
+                  <span
+                    title={t("nav.updateAvailable")}
+                    className="absolute top-1.5 end-1.5 h-2 w-2 rounded-full bg-[#E78A4E]"
                   />
                 )}
               </button>
@@ -202,59 +283,113 @@ export const Sidebar = memo(function Sidebar({
           })}
         </nav>
 
-        {/* Live Speed + Progress Bar + ETA Widget */}
-        {downloads.active_count > 0 && (
-          <button
-            type="button"
-            onClick={() => onSelectTab("downloads")}
-            className="db-banner-enter db-press mx-3 mb-2.5 rounded-xl border border-[#E78A4E]/30 bg-[#E78A4E]/10 px-3 py-2.5 text-start hover:bg-[#E78A4E]/15 cursor-pointer space-y-1.5"
-          >
-            <div className="flex items-center justify-between gap-2 text-[11px] text-[#E78A4E] font-medium">
-              <span className="flex items-center gap-1.5 truncate">
-                <span className="h-2 w-2 rounded-full bg-[#E78A4E] animate-pulse shrink-0" />
-                <span className="truncate">
-                  {t("sidebar.downloadingCount", { count: downloads.active_count })}
-                </span>
-              </span>
-              <span dir="ltr" className="tabular-nums font-semibold shrink-0">
-                {formatSpeed(downloads.total_speed_bytes_per_sec, speedUnit)}
-              </span>
-            </div>
-
-            {runningTasks[0] && (
-              <div
-                dir="auto"
-                className="text-[10px] text-[#D4BE98]/85 truncate"
-                title={runningTasks[0].name}
-              >
-                {runningTasks.length === 1
-                  ? runningTasks[0].name
-                  : t("sidebar.moreCount", {
-                      name: runningTasks[0].name,
-                      count: runningTasks.length - 1,
-                    })}
-              </div>
-            )}
-
-            <div className="h-1.5 w-full rounded-full bg-[#D4BE98]/15 overflow-hidden">
-              <div
-                className="h-full w-full ltr:origin-left rtl:origin-right rounded-full bg-[#E78A4E] transition-transform duration-300 will-change-transform"
-                style={{ transform: `scaleX(${Math.max(0.02, Math.min(1, overallPct / 100))})` }}
-              />
-            </div>
-
-            <div className="flex items-center justify-between text-[10px] text-[#D4BE98]/80 tabular-nums">
-              <span dir="ltr" className="font-semibold">
-                {overallPct.toFixed(1)}%
-              </span>
-              <span>{t("common.eta", { time: formatEta(overallEta) })}</span>
-            </div>
-          </button>
+        {/* Expand Sidebar Button in Collapsed Rail */}
+        {onToggleHidden && hidden && (
+          <div className="px-3 pb-2 flex justify-center">
+            <button
+              type="button"
+              onClick={onToggleHidden}
+              title={t("sidebar.showTitle")}
+              aria-label={t("sidebar.show")}
+              className="db-press inline-flex h-9 w-full items-center justify-center rounded-lg border border-[#D4BE98]/14 bg-[#D4BE98]/[0.04] text-[#99896E] hover:text-[#EAE0CC] hover:border-[#E78A4E]/40 hover:bg-[#D4BE98]/[0.09] transition-colors cursor-pointer"
+            >
+              <PanelLeftOpen className="h-4 w-4 rtl:scale-x-[-1]" />
+            </button>
+          </div>
         )}
 
-        {/* Active Debrid Account Footer (shows days left instead of masked API key) */}
+        {/* Live Speed + Progress Bar + ETA Widget */}
+        {downloads.active_count > 0 &&
+          (hidden ? (
+            <button
+              type="button"
+              onClick={() => onSelectTab("downloads")}
+              title={`${t("sidebar.downloadingCount", { count: downloads.active_count })} · ${formatSpeed(
+                downloads.total_speed_bytes_per_sec,
+                speedUnit
+              )} (${overallPct.toFixed(0)}%)`}
+              className="db-press mx-3 mb-2 rounded-xl border border-[#E78A4E]/35 bg-[#E78A4E]/12 py-2 px-1 flex flex-col items-center gap-1 hover:bg-[#E78A4E]/18 cursor-pointer"
+            >
+              <span className="h-2 w-2 rounded-full bg-[#E78A4E] animate-pulse" />
+              <span dir="ltr" className="text-[10px] font-bold text-[#E78A4E] tabular-nums">
+                {overallPct.toFixed(0)}%
+              </span>
+              <div className="h-1 w-8 rounded-full bg-[#D4BE98]/20 overflow-hidden">
+                <div
+                  className="h-full w-full ltr:origin-left rtl:origin-right rounded-full bg-[#E78A4E] transition-transform duration-300"
+                  style={{ transform: `scaleX(${Math.max(0.05, Math.min(1, overallPct / 100))})` }}
+                />
+              </div>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onSelectTab("downloads")}
+              className="db-banner-enter db-press mx-3 mb-2.5 rounded-xl border border-[#E78A4E]/30 bg-[#E78A4E]/10 px-3 py-2.5 text-start hover:bg-[#E78A4E]/15 cursor-pointer space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[#E78A4E] font-medium">
+                <span className="flex items-center gap-1.5 truncate">
+                  <span className="h-2 w-2 rounded-full bg-[#E78A4E] animate-pulse shrink-0" />
+                  <span className="truncate">
+                    {t("sidebar.downloadingCount", { count: downloads.active_count })}
+                  </span>
+                </span>
+                <span dir="ltr" className="tabular-nums font-semibold shrink-0">
+                  {formatSpeed(downloads.total_speed_bytes_per_sec, speedUnit)}
+                </span>
+              </div>
+
+              {runningTasks[0] && (
+                <div
+                  dir="auto"
+                  className="text-[10px] text-[#D4BE98]/85 truncate"
+                  title={runningTasks[0].name}
+                >
+                  {runningTasks.length === 1
+                    ? runningTasks[0].name
+                    : t("sidebar.moreCount", {
+                        name: runningTasks[0].name,
+                        count: runningTasks.length - 1,
+                      })}
+                </div>
+              )}
+
+              <div className="h-1.5 w-full rounded-full bg-[#D4BE98]/15 overflow-hidden">
+                <div
+                  className="h-full w-full ltr:origin-left rtl:origin-right rounded-full bg-[#E78A4E] transition-transform duration-300 will-change-transform"
+                  style={{ transform: `scaleX(${Math.max(0.02, Math.min(1, overallPct / 100))})` }}
+                />
+              </div>
+
+              <div className="flex items-center justify-between text-[10px] text-[#D4BE98]/80 tabular-nums">
+                <span dir="ltr" className="font-semibold">
+                  {overallPct.toFixed(1)}%
+                </span>
+                <span>{t("common.eta", { time: formatEta(overallEta) })}</span>
+              </div>
+            </button>
+          ))}
+
+        {/* Active Debrid Account Footer */}
         <div className="p-3 border-t border-[#D4BE98]/10 bg-[#141417]">
-          {activeAccount ? (
+          {hidden ? (
+            <button
+              type="button"
+              onClick={() => onSelectTab("settings")}
+              title={
+                activeAccount
+                  ? `${activeAccount.provider_name} · ${activeAccount.label}${daysLabel ? ` (${daysLabel})` : ""}`
+                  : t("sidebar.connectTitle")
+              }
+              className={`db-press w-full h-9 rounded-lg border flex items-center justify-center text-[11px] font-bold cursor-pointer ${
+                activeAccount
+                  ? providerAccent(activeAccount.provider)
+                  : "border-dashed border-[#E78A4E]/45 bg-[#E78A4E]/10 text-[#E78A4E]"
+              }`}
+            >
+              <span dir="ltr">{activeAccount ? providerInitials : "+"}</span>
+            </button>
+          ) : activeAccount ? (
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] uppercase tracking-wider font-semibold text-[#766A56]">
@@ -328,7 +463,6 @@ export const Sidebar = memo(function Sidebar({
           )}
         </div>
       </aside>
-      )}
 
       {/* Mobile / Compact Bottom Navigation Bar */}
       <nav

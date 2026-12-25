@@ -116,10 +116,99 @@ export function formatRelativeDate(iso: string | null | undefined): string {
   return d.toLocaleDateString(r.locale);
 }
 
+export function formatCompletedAtShort(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const lang = getActiveLanguage();
+  const locale = (REL_TEXT[lang] ?? REL_TEXT.en).locale;
+  const now = new Date();
+  const sameYear = d.getFullYear() === now.getFullYear();
+  const sameDay =
+    sameYear && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+
+  if (sameDay) {
+    return d.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
+  }
+  if (sameYear) {
+    return d.toLocaleString(locale, {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  }
+  return d.toLocaleString(locale, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+export function formatCompletedAtFull(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const lang = getActiveLanguage();
+  const locale = (REL_TEXT[lang] ?? REL_TEXT.en).locale;
+  return d.toLocaleString(locale, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
 export function isTorrentJunkFile(name: string, size: number): boolean {
   const lower = (name || "").trim().toLowerCase();
   const base = lower.split(/[\\/]/).pop() || lower;
   const ext = base.includes(".") ? base.split(".").pop() || "" : "";
+
+  // Never skip verification / checksum / hash / parity files
+  if (
+    [
+      "md5",
+      "sfv",
+      "sha1",
+      "sha256",
+      "sha512",
+      "sha3",
+      "b2sum",
+      "blake2",
+      "blake3",
+      "crc",
+      "crc32",
+      "par",
+      "par2",
+      "sig",
+      "asc",
+      "cksum",
+    ].includes(ext)
+  ) {
+    return false;
+  }
+
+  // Protect checksum manifests even if saved as .txt or inside an MD5/checksums subfolder
+  if (
+    base.includes("checksum") ||
+    base.includes("md5sum") ||
+    base.includes("sha1sum") ||
+    base.includes("sha256sum") ||
+    base.includes("sha512sum") ||
+    base.includes("b2sum") ||
+    lower.includes("/md5/") ||
+    lower.includes("\\md5\\") ||
+    lower.startsWith("md5/") ||
+    lower.startsWith("md5\\") ||
+    lower.includes("/checksums/") ||
+    lower.includes("\\checksums\\")
+  ) {
+    return false;
+  }
 
   // Explicit tracker decoy executables / promo info files (never match movie tags like [YTS.MX].mp4)
   if (
@@ -131,11 +220,7 @@ export function isTorrentJunkFile(name: string, size: number): boolean {
     return true;
   }
 
-  if (
-    ["txt", "nfo", "url", "lnk", "website", "html", "htm", "sfv", "md5", "torrent"].includes(
-      ext
-    )
-  ) {
+  if (["txt", "nfo", "url", "lnk", "website", "html", "htm", "torrent"].includes(ext)) {
     return true;
   }
 

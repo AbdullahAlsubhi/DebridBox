@@ -99,10 +99,33 @@ export function DownloadDetailsDrawer({
   const [checkingHash, setCheckingHash] = useState(false);
   const [hashResult, setHashResult] = useState<ChecksumResult | null>(null);
 
-  useEffect(() => {
+    useEffect(() => {
     setHashResult(null);
-    setExpectedHash("");
-  }, [task?.id]);
+    const providerMd5 =
+      task?.expected_md5?.trim() || task?.cloud_source?.expected_md5?.trim() || "";
+    const isTorBoxCloudFile =
+      task?.source_provider === "tor_box" &&
+      Boolean(task?.cloud_source?.item_id) &&
+      Boolean(task?.cloud_source?.file_id) &&
+      !task?.cloud_source?.zip;
+    if (providerMd5) {
+      setAlgo("md5");
+      setExpectedHash(providerMd5);
+    } else if (isTorBoxCloudFile) {
+      setAlgo("md5");
+      setExpectedHash("");
+    } else {
+      setExpectedHash("");
+    }
+  }, [
+    task?.id,
+    task?.expected_md5,
+    task?.cloud_source?.expected_md5,
+    task?.source_provider,
+    task?.cloud_source?.item_id,
+    task?.cloud_source?.file_id,
+    task?.cloud_source?.zip,
+  ]);
 
   useEffect(() => {
     if (!task) return;
@@ -141,15 +164,21 @@ export function DownloadDetailsDrawer({
       ? 100
       : 0;
 
+  const providerMd5 =
+    task.expected_md5?.trim() || task.cloud_source?.expected_md5?.trim() || "";
+
   const handleComputeChecksum = async () => {
     setCheckingHash(true);
     setHashResult(null);
     try {
-      const res = await api.verifyFileChecksum(
-        task.file_path,
-        algo,
-        expectedHash.trim() || null
-      );
+      const trimmedExpected = expectedHash.trim();
+      const useStoredTaskVerify =
+        algo === "md5" &&
+        ((providerMd5 && trimmedExpected.toLowerCase() === providerMd5.toLowerCase()) ||
+          (!providerMd5 && !trimmedExpected));
+      const res = useStoredTaskVerify
+        ? await api.verifyDownloadIntegrity(task.id)
+        : await api.verifyFileChecksum(task.file_path, algo, trimmedExpected || null);
       setHashResult(res);
     } catch (e) {
       onNotify("error", t("toast.checksumFailed"), String(e));
@@ -326,10 +355,43 @@ export function DownloadDetailsDrawer({
           {/* Checksum Verification (Completed Files) */}
           {task.status === "completed" && (
             <div className="rounded-xl border border-white/[0.07] bg-[#0b0e16] p-3.5 space-y-2.5">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                <CheckCircle2 className="h-3.5 w-3.5 text-cyan-400" />
-                {t("drawer.verifyChecksum")}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-cyan-400" />
+                  {t("drawer.verifyChecksum")}
+                </div>
+                {task.integrity_status === "verifying" && (
+                  <span className="inline-flex items-center gap-1 rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-200">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    {t("downloads.integrity.verifying")}
+                  </span>
+                )}
+                {task.integrity_status === "verified" && (
+                  <span className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                    <ShieldCheck className="h-3 w-3" />
+                    {t("downloads.integrity.verified")}
+                  </span>
+                )}
+                {task.integrity_status === "mismatch" && (
+                  <span className="inline-flex items-center gap-1 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
+                    <ShieldX className="h-3 w-3" />
+                    {t("downloads.integrity.mismatch")}
+                  </span>
+                )}
               </div>
+              {providerMd5 && (
+                <div className="rounded-lg border border-white/[0.07] bg-[#111622] px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-400 shrink-0">{t("drawer.providerMd5")}</span>
+                  <code dir="ltr" className="font-mono text-slate-200 truncate select-all">
+                    {providerMd5}
+                  </code>
+                </div>
+              )}
+              {task.integrity_status === "mismatch" && task.integrity_error && !hashResult && (
+                <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200 break-all">
+                  {task.integrity_error}
+                </div>
+              )}
               <div className="space-y-2">
                 <div>
                   <label className="block text-[11px] font-medium text-slate-300 mb-1">
@@ -355,10 +417,12 @@ export function DownloadDetailsDrawer({
                     <button
                       type="button"
                       onClick={handleComputeChecksum}
-                      disabled={checkingHash}
+                      disabled={checkingHash || task.integrity_status === "verifying"}
                       className="min-h-[38px] md:min-h-0 inline-flex items-center gap-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer shrink-0"
                     >
-                      {checkingHash && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      {(checkingHash || task.integrity_status === "verifying") && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
                       <span>{t("drawer.verify")}</span>
                     </button>
                   </div>

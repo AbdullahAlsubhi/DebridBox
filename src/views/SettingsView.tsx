@@ -14,10 +14,12 @@ import {
   FileUp,
   FolderOpen,
   Github,
+  Globe,
   Heart,
   KeyRound,
   Loader2,
   Magnet,
+  Palette,
   Plus,
   Puzzle,
   RefreshCw,
@@ -39,7 +41,9 @@ import type {
   AppLanguage,
   AppSettings,
   AppTheme,
+  BrowserBridgeStatus,
   CustomIndexer,
+  CustomThemeColors,
   DebridProviderKind,
   HatchZipStatus,
   IndexerHealthStatus,
@@ -53,10 +57,14 @@ import type {
 import { api } from "../lib/api";
 import { formatBytes, providerAccent } from "../lib/format";
 import {
+  DEFAULT_CUSTOM_THEME,
   THEME_PRESETS,
   applyThemeToDocument,
   getThemePreset,
+  isValidHexColor,
+  loadCustomThemeColors,
   normalizeTheme,
+  saveCustomThemeColors,
 } from "../lib/themes";
 import {
   normalizeLanguage,
@@ -185,24 +193,36 @@ function ToggleRow({
   label,
   hint,
   checked,
+  disabled = false,
   onChange,
 }: {
   label: string;
   hint?: string;
   checked: boolean;
+  disabled?: boolean;
   onChange: (next: boolean) => void;
 }) {
   return (
     <div
-      onClick={() => onChange(!checked)}
-      className="flex items-center justify-between gap-4 py-2.5 cursor-pointer select-none"
+      onClick={() => {
+        if (!disabled) onChange(!checked);
+      }}
+      className={`flex items-center justify-between gap-4 py-2.5 select-none ${
+        disabled ? "opacity-55 cursor-not-allowed" : "cursor-pointer"
+      }`}
     >
       <div className="min-w-0">
         <div className="text-xs font-medium text-[#EAE0CC]">{label}</div>
         {hint && <div className="text-[11px] text-[#99896E] mt-0.5">{hint}</div>}
       </div>
       <div onClick={(e) => e.stopPropagation()} className="shrink-0">
-        <Switch checked={checked} onChange={onChange} label={label} />
+        <Switch
+          checked={checked}
+          onChange={(v) => {
+            if (!disabled) onChange(v);
+          }}
+          label={label}
+        />
       </div>
     </div>
   );
@@ -274,6 +294,9 @@ export const SettingsView = memo(function SettingsView({
   );
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [customColors, setCustomColors] = useState<CustomThemeColors>(() =>
+    loadCustomThemeColors()
+  );
 
   // Add account form
   const [provider, setProvider] = useState<DebridProviderKind>("tor_box");
@@ -301,6 +324,12 @@ export const SettingsView = memo(function SettingsView({
   // Protocol associations (Windows magnet: / .torrent)
   const [assocStatus, setAssocStatus] = useState<ProtocolAssociationStatus | null>(null);
   const [togglingAssoc, setTogglingAssoc] = useState(false);
+
+  // Browser extension bridge & desktop autostart
+  const [bridgeStatus, setBridgeStatus] = useState<BrowserBridgeStatus | null>(null);
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [togglingAutostart, setTogglingAutostart] = useState(false);
+  const [regenTokenBusy, setRegenTokenBusy] = useState(false);
 
   // HatchZip, keychain, media server test
   const [hatchStatus, setHatchStatus] = useState<HatchZipStatus | null>(null);
@@ -363,6 +392,8 @@ export const SettingsView = memo(function SettingsView({
     api.isKeychainActive().then(setKeychainActive).catch(() => setKeychainActive(false));
     if (!isAndroid) {
       api.getProtocolAssociations().then(setAssocStatus).catch(() => {});
+      api.getBrowserBridgeStatus().then(setBridgeStatus).catch(() => {});
+      api.getAutostartEnabled().then(setAutostartEnabled).catch(() => {});
     }
     let unlistenUpdate: (() => void) | null = null;
     api
@@ -592,13 +623,25 @@ export const SettingsView = memo(function SettingsView({
     }
   };
 
-  const applyThemeImmediate = async (theme: AppTheme) => {
+  const applyThemeImmediate = async (theme: AppTheme, customOverride?: CustomThemeColors) => {
     const normalized = normalizeTheme(theme);
-    const preset = getThemePreset(normalized);
+    const activeCustom = customOverride ?? customColors;
+    const preset =
+      normalized === "custom"
+        ? {
+            id: "custom" as const,
+            name: "Custom",
+            bg: activeCustom.bg,
+            surface: activeCustom.surface,
+            fg: activeCustom.fg,
+            accent: activeCustom.accent,
+            isPureBlack: activeCustom.bg.toLowerCase() === "#000000",
+          }
+        : getThemePreset(normalized);
     const next: AppSettings = { ...draft, theme: normalized };
     setDraft(next);
     writeStoredTheme(normalized);
-    applyThemeToDocument(normalized, true);
+    applyThemeToDocument(normalized, true, normalized === "custom" ? activeCustom : undefined);
     if (isAndroid) {
       api.setAndroidThemeOled(Boolean(preset.isPureBlack)).catch(() => {});
     }
@@ -608,6 +651,35 @@ export const SettingsView = memo(function SettingsView({
     } catch {
       onSettingsSaved(next);
     }
+  };
+
+  const updateCustomColor = (key: keyof CustomThemeColors, raw: string) => {
+    const next = { ...customColors, [key]: raw };
+    setCustomColors(next);
+    if (isValidHexColor(raw)) {
+      const saved = saveCustomThemeColors(next);
+      if (normalizeTheme(draft.theme) === "custom") {
+        applyThemeToDocument("custom", false, saved);
+        if (isAndroid) {
+          api.setAndroidThemeOled(saved.bg.toLowerCase() === "#000000").catch(() => {});
+        }
+      }
+    }
+  };
+
+  const startCustomFromPreset = (presetId: AppTheme) => {
+    const src =
+      presetId === "custom"
+        ? DEFAULT_CUSTOM_THEME
+        : getThemePreset(presetId);
+    const cloned = saveCustomThemeColors({
+      bg: src.bg,
+      surface: src.surface,
+      fg: src.fg,
+      accent: src.accent,
+    });
+    setCustomColors(cloned);
+    void applyThemeImmediate("custom", cloned);
   };
 
   const applyLanguageImmediate = async (language: AppLanguage) => {
@@ -773,129 +845,200 @@ export const SettingsView = memo(function SettingsView({
           {/* GENERAL */}
           {tab === "general" && (
             <>
-              <section className="rounded-xl border border-[#D4BE98]/12 bg-[#222226] p-4 space-y-3">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#99896E]">
-                  {t("settings.language")}
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {SUPPORTED_LANGUAGES.map((opt) => {
-                    const active = activeDraftLang === opt.code;
-                    return (
-                      <button
-                        key={opt.code}
-                        type="button"
-                        onClick={() => applyLanguageImmediate(opt.code)}
-                        className={`db-press flex items-center gap-2.5 rounded-xl border px-2.5 py-2.5 text-start cursor-pointer ${
-                          active
-                            ? "border-[#E78A4E]/55 bg-[#E78A4E]/12"
-                            : "border-[#D4BE98]/12 bg-[#18181B] hover:bg-[#D4BE98]/[0.04]"
-                        }`}
-                      >
-                        <div
-                          dir="ltr"
-                          className={`flex h-7 w-7 items-center justify-center rounded-lg border border-[#D4BE98]/20 bg-[#1B1B1E] text-[10px] font-mono font-bold shrink-0 ${
-                            active ? "text-[#E78A4E]" : "text-[#D4BE98]"
-                          }`}
-                        >
-                          {opt.badge}
-                        </div>
-                        <span className="text-xs font-semibold text-[#EAE0CC] truncate">
-                          {opt.nativeName}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-
-              <section className="rounded-xl border border-[#D4BE98]/12 bg-[#222226] p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#99896E]">
-                    {t("settings.theme")}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {activeDraftTheme !== "dark" && (
-                      <button
-                        type="button"
-                        onClick={() => applyThemeImmediate("dark")}
-                        title={t("settings.themeReset")}
-                        aria-label={t("settings.themeReset")}
-                        className="db-press inline-flex items-center gap-1 rounded-lg border border-[#D4BE98]/14 bg-[#18181B] px-2 py-1 text-[11px] font-medium text-[#99896E] hover:text-[#EAE0CC] cursor-pointer"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                        <span className="hidden sm:inline">{t("settings.themeReset")}</span>
-                      </button>
-                    )}
-                    <label className="sr-only" htmlFor="theme-preset-select">
-                      {t("settings.themePreset")}
+              <section className="rounded-xl border border-[#D4BE98]/12 bg-[#222226] px-4 py-1 divide-y divide-[#D4BE98]/10">
+                {/* Language Dropdown */}
+                <SettingRow label={t("settings.language")}>
+                  <div className="inline-flex items-center gap-2">
+                    <Globe className="h-3.5 w-3.5 text-[#E78A4E] shrink-0" />
+                    <label className="sr-only" htmlFor="language-select">
+                      {t("settings.language")}
                     </label>
                     <select
-                      id="theme-preset-select"
-                      value={activeDraftTheme}
-                      onChange={(e) => applyThemeImmediate(normalizeTheme(e.target.value))}
-                      className="rounded-lg border border-[#D4BE98]/16 bg-[#161619] px-2.5 py-1 text-xs font-medium text-[#EAE0CC] focus:border-[#E78A4E] focus:outline-none cursor-pointer"
+                      id="language-select"
+                      value={activeDraftLang}
+                      onChange={(e) => applyLanguageImmediate(normalizeLanguage(e.target.value))}
+                      className="min-w-[170px] rounded-lg border border-[#D4BE98]/16 bg-[#161619] px-3 py-1.5 text-xs font-medium text-[#EAE0CC] focus:border-[#E78A4E] focus:outline-none cursor-pointer"
                     >
-                      {THEME_PRESETS.map((preset) => (
-                        <option key={preset.id} value={preset.id}>
-                          {preset.id === "dark"
-                            ? `${t("settings.themeDark")} (${t("settings.themeDefaultBadge")})`
-                            : preset.id === "oled"
-                            ? t("settings.themeOled")
-                            : preset.name}
+                      {SUPPORTED_LANGUAGES.map((opt) => (
+                        <option key={opt.code} value={opt.code} className="bg-[#161619]">
+                          {opt.nativeName} ({opt.badge})
                         </option>
                       ))}
                     </select>
                   </div>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
-                  {THEME_PRESETS.map((preset) => {
-                    const active = activeDraftTheme === preset.id;
-                    const displayName =
-                      preset.id === "dark"
-                        ? t("settings.themeDark")
-                        : preset.id === "oled"
-                        ? t("settings.themeOled")
-                        : preset.name;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => applyThemeImmediate(preset.id)}
-                        className={`db-press flex items-center gap-2.5 rounded-xl border p-2.5 text-start cursor-pointer transition-colors ${
-                          active
-                            ? "border-[#E78A4E]/55 bg-[#E78A4E]/12"
-                            : "border-[#D4BE98]/12 bg-[#18181B] hover:bg-[#D4BE98]/[0.04]"
-                        }`}
-                      >
-                        <div
-                          className="flex h-7 w-7 items-center justify-center gap-0.5 rounded-lg border shrink-0"
-                          style={{
-                            backgroundColor: preset.bg,
-                            borderColor: active ? preset.accent : "rgba(255,255,255,0.16)",
-                          }}
-                        >
-                          <span
-                            className="h-2 w-2 rounded-full"
-                            style={{ backgroundColor: preset.fg }}
-                          />
-                          <span
-                            className="h-2 w-2 rounded-full"
-                            style={{ backgroundColor: preset.accent }}
-                          />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-semibold text-[#EAE0CC] truncate">
-                            {displayName}
+                </SettingRow>
+
+                {/* Theme Dropdown + Live Swatch + Custom Theme Editor */}
+                <div className="py-2.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-[#EAE0CC]">{t("settings.theme")}</div>
+                      <div className="text-[11px] text-[#99896E] mt-0.5">
+                        {t("settings.themeHint")}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(() => {
+                        const cur =
+                          activeDraftTheme === "custom"
+                            ? customColors
+                            : getThemePreset(activeDraftTheme);
+                        return (
+                          <div
+                            aria-hidden="true"
+                            className="flex h-7 w-9 items-center justify-center gap-1 rounded-lg border shrink-0"
+                            style={{
+                              backgroundColor: cur.bg,
+                              borderColor: cur.accent,
+                            }}
+                          >
+                            <span
+                              className="h-2 w-2 rounded-full"
+                              style={{ backgroundColor: cur.fg }}
+                            />
+                            <span
+                              className="h-2 w-2 rounded-full"
+                              style={{ backgroundColor: cur.accent }}
+                            />
                           </div>
-                          {preset.isDefault && (
-                            <div className="text-[10px] font-medium text-[#99896E] truncate">
-                              {t("settings.themeDefaultBadge")}
-                            </div>
-                          )}
+                        );
+                      })()}
+                      <label className="sr-only" htmlFor="theme-preset-select">
+                        {t("settings.themePreset")}
+                      </label>
+                      <select
+                        id="theme-preset-select"
+                        value={activeDraftTheme}
+                        onChange={(e) => applyThemeImmediate(normalizeTheme(e.target.value))}
+                        className="min-w-[170px] rounded-lg border border-[#D4BE98]/16 bg-[#161619] px-3 py-1.5 text-xs font-medium text-[#EAE0CC] focus:border-[#E78A4E] focus:outline-none cursor-pointer"
+                      >
+                        {THEME_PRESETS.map((preset) => (
+                          <option key={preset.id} value={preset.id} className="bg-[#161619]">
+                            {preset.id === "dark"
+                              ? `${t("settings.themeDark")} (${t("settings.themeDefaultBadge")})`
+                              : preset.id === "oled"
+                              ? t("settings.themeOled")
+                              : preset.name}
+                          </option>
+                        ))}
+                        <option value="custom" className="bg-[#161619]">
+                          {t("settings.themeCustom")}
+                        </option>
+                      </select>
+                      {activeDraftTheme !== "custom" && (
+                        <button
+                          type="button"
+                          onClick={() => startCustomFromPreset(activeDraftTheme)}
+                          title={t("settings.themeCustomizeTitle")}
+                          className="db-press inline-flex items-center gap-1 rounded-lg border border-[#D4BE98]/16 bg-[#18181B] hover:bg-[#D4BE98]/[0.08] px-2.5 py-1.5 text-[11px] font-medium text-[#EAE0CC] cursor-pointer"
+                        >
+                          <Palette className="h-3.5 w-3.5 text-[#E78A4E]" />
+                          <span className="hidden sm:inline">{t("settings.themeCustomize")}</span>
+                        </button>
+                      )}
+                      {activeDraftTheme !== "dark" && (
+                        <button
+                          type="button"
+                          onClick={() => applyThemeImmediate("dark")}
+                          title={t("settings.themeReset")}
+                          aria-label={t("settings.themeReset")}
+                          className="db-press inline-flex items-center gap-1 rounded-lg border border-[#D4BE98]/14 bg-[#18181B] px-2 py-1.5 text-[11px] font-medium text-[#99896E] hover:text-[#EAE0CC] cursor-pointer"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          <span className="hidden sm:inline">{t("settings.themeReset")}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Inline Custom Theme Color Editor */}
+                  {activeDraftTheme === "custom" && (
+                    <div className="db-banner-enter rounded-xl border border-[#E78A4E]/30 bg-[#18181B] p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-[#EAE0CC]">
+                          <Palette className="h-3.5 w-3.5 text-[#E78A4E]" />
+                          <span>{t("settings.customThemeTitle")}</span>
                         </div>
-                      </button>
-                    );
-                  })}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            value=""
+                            onChange={(e) => {
+                              if (e.target.value) {
+                                startCustomFromPreset(normalizeTheme(e.target.value));
+                              }
+                            }}
+                            aria-label={t("settings.customCopyFrom")}
+                            className="rounded-lg border border-[#D4BE98]/16 bg-[#161619] px-2 py-1 text-[11px] text-[#D4BE98] focus:border-[#E78A4E] focus:outline-none cursor-pointer"
+                          >
+                            <option value="" className="bg-[#161619]">
+                              {t("settings.customCopyFrom")}
+                            </option>
+                            {THEME_PRESETS.map((p) => (
+                              <option key={p.id} value={p.id} className="bg-[#161619]">
+                                {p.name}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => startCustomFromPreset("custom")}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#D4BE98]/14 bg-[#161619] hover:bg-[#D4BE98]/[0.08] px-2 py-1 text-[11px] text-[#99896E] hover:text-[#EAE0CC] cursor-pointer"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>{t("settings.themeReset")}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                        {(
+                          [
+                            { key: "bg" as const, labelKey: "settings.customBg" as const },
+                            { key: "surface" as const, labelKey: "settings.customSurface" as const },
+                            { key: "accent" as const, labelKey: "settings.customAccent" as const },
+                            { key: "fg" as const, labelKey: "settings.customText" as const },
+                          ] as const
+                        ).map((field) => {
+                          const val = customColors[field.key];
+                          const pickerVal = isValidHexColor(val)
+                            ? val
+                            : DEFAULT_CUSTOM_THEME[field.key];
+                          return (
+                            <div
+                              key={field.key}
+                              className="rounded-lg border border-[#D4BE98]/12 bg-[#161619] p-2.5 space-y-1.5"
+                            >
+                              <div className="text-[11px] font-medium text-[#99896E]">
+                                {t(field.labelKey)}
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <label
+                                  className="relative h-7 w-9 rounded-md border border-white/15 overflow-hidden cursor-pointer shrink-0"
+                                  style={{ backgroundColor: pickerVal }}
+                                >
+                                  <input
+                                    type="color"
+                                    value={pickerVal}
+                                    onChange={(e) => updateCustomColor(field.key, e.target.value)}
+                                    aria-label={t(field.labelKey)}
+                                    className="absolute inset-0 opacity-0 w-full h-full cursor-pointer"
+                                  />
+                                </label>
+                                <input
+                                  type="text"
+                                  dir="ltr"
+                                  value={val}
+                                  maxLength={7}
+                                  onChange={(e) => updateCustomColor(field.key, e.target.value)}
+                                  className="w-full min-w-0 rounded-md border border-[#D4BE98]/14 bg-[#18181B] px-2 py-1 font-mono text-[11px] uppercase text-[#EAE0CC] focus:border-[#E78A4E] focus:outline-none"
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </section>
 
@@ -928,11 +1071,30 @@ export const SettingsView = memo(function SettingsView({
                 </SettingRow>
 
                 {!isAndroid && (
-                  <ToggleRow
-                    label={t("settings.minimizeToTray")}
-                    checked={draft.minimize_to_tray}
-                    onChange={(v) => setDraft({ ...draft, minimize_to_tray: v })}
-                  />
+                  <>
+                    <ToggleRow
+                      label={t("settings.minimizeToTray")}
+                      checked={draft.minimize_to_tray}
+                      onChange={(v) => setDraft({ ...draft, minimize_to_tray: v })}
+                    />
+                    <ToggleRow
+                      label={t("settings.startWithSystem")}
+                      hint={t("settings.startWithSystemDesc")}
+                      checked={autostartEnabled}
+                      disabled={togglingAutostart}
+                      onChange={async (v) => {
+                        setTogglingAutostart(true);
+                        try {
+                          const res = await api.setAutostartEnabled(v);
+                          setAutostartEnabled(res);
+                        } catch (e) {
+                          onNotify("error", t("toast.saveFailed"), String(e));
+                        } finally {
+                          setTogglingAutostart(false);
+                        }
+                      }}
+                    />
+                  </>
                 )}
 
                 <ToggleRow
@@ -1370,6 +1532,12 @@ export const SettingsView = memo(function SettingsView({
                   checked={draft.auto_resume_on_reconnect ?? true}
                   onChange={(v) => setDraft({ ...draft, auto_resume_on_reconnect: v })}
                 />
+                <ToggleRow
+                  label={t("settings.autoVerifyIntegrity")}
+                  hint={t("settings.autoVerifyIntegrityHint")}
+                  checked={draft.auto_verify_integrity ?? true}
+                  onChange={(v) => setDraft({ ...draft, auto_verify_integrity: v })}
+                />
                 <SettingRow label={t("settings.torboxSeeding")}>
                   <select
                     value={draft.torbox_seed_preference}
@@ -1387,6 +1555,179 @@ export const SettingsView = memo(function SettingsView({
                   </select>
                 </SettingRow>
               </section>
+
+              {!isAndroid && (
+                <section className="rounded-xl border border-[#D4BE98]/12 bg-[#222226] p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Puzzle className="h-4 w-4 text-[#E78A4E] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#EAE0CC]">
+                          {t("settings.browserExtTitle")}
+                        </div>
+                        <div className="text-[11px] text-[#99896E] mt-0.5">
+                          {t("settings.browserExtDesc")}
+                        </div>
+                      </div>
+                    </div>
+                    {bridgeStatus && (
+                      <span
+                        dir="ltr"
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold shrink-0 ${
+                          bridgeStatus.running && (draft.browser_integration_enabled ?? true)
+                            ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+                            : "border-rose-500/35 bg-rose-500/10 text-rose-300"
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            bridgeStatus.running && (draft.browser_integration_enabled ?? true)
+                              ? "bg-emerald-400"
+                              : "bg-rose-400"
+                          }`}
+                        />
+                        {bridgeStatus.running
+                          ? t("settings.browserExtListening", {
+                              port: String(bridgeStatus.port),
+                            })
+                          : t("settings.browserExtOffline")}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="rounded-lg border border-[#D4BE98]/10 bg-[#18181B]/70 px-3 divide-y divide-[#D4BE98]/10">
+                    <ToggleRow
+                      label={t("settings.browserExtEnabled")}
+                      checked={draft.browser_integration_enabled ?? true}
+                      onChange={async (v) => {
+                        const next = { ...draft, browser_integration_enabled: v };
+                        setDraft(next);
+                        try {
+                          const saved = await api.updateSettings(next);
+                          onSettingsSaved(saved);
+                          api.getBrowserBridgeStatus().then(setBridgeStatus).catch(() => {});
+                        } catch (e) {
+                          onNotify("error", t("toast.saveFailed"), String(e));
+                        }
+                      }}
+                    />
+                    <ToggleRow
+                      label={t("settings.browserExtBringFront")}
+                      checked={draft.browser_bring_to_front ?? false}
+                      onChange={async (v) => {
+                        const next = { ...draft, browser_bring_to_front: v };
+                        setDraft(next);
+                        try {
+                          const saved = await api.updateSettings(next);
+                          onSettingsSaved(saved);
+                        } catch (e) {
+                          onNotify("error", t("toast.saveFailed"), String(e));
+                        }
+                      }}
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const p = await api.openBrowserExtensionFolder(false);
+                          api.getBrowserBridgeStatus().then(setBridgeStatus).catch(() => {});
+                          onNotify("info", t("settings.browserExtOpenChromium"), p);
+                        } catch (e) {
+                          onNotify("error", t("toast.openFolderFailed"), String(e));
+                        }
+                      }}
+                      className={btnPrimaryCls}
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      <span>{t("settings.browserExtOpenChromium")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const p = await api.openBrowserExtensionFolder(true);
+                          onNotify("info", t("settings.browserExtOpenFirefox"), p);
+                        } catch (e) {
+                          onNotify("error", t("toast.openFolderFailed"), String(e));
+                        }
+                      }}
+                      className={btnGhostCls}
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      <span>{t("settings.browserExtOpenFirefox")}</span>
+                    </button>
+                    {bridgeStatus?.extension_dir && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.copyText(bridgeStatus.extension_dir);
+                          onNotify(
+                            "success",
+                            t("settings.browserExtPathCopied"),
+                            bridgeStatus.extension_dir
+                          );
+                        }}
+                        className={btnGhostCls}
+                      >
+                        <ClipboardCopy className="h-3.5 w-3.5" />
+                        <span>{t("settings.browserExtCopyPath")}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="rounded-lg border border-[#D4BE98]/10 bg-[#161619] px-3 py-2.5 space-y-1.5 text-[11px] text-[#B8A88C]">
+                    <div>{t("settings.browserExtStepChromium")}</div>
+                    <div>{t("settings.browserExtStepFirefox")}</div>
+                  </div>
+
+                  {bridgeStatus?.token && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-[#99896E]">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <KeyRound className="h-3 w-3 text-[#E78A4E] shrink-0" />
+                        <span>{t("settings.browserExtTokenLabel")}:</span>
+                        <code dir="ltr" className="font-mono text-[#D4BE98]">
+                          {bridgeStatus.token.slice(0, 8)}••••••••
+                        </code>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await api.copyText(bridgeStatus.token);
+                            onNotify("success", t("settings.browserExtTokenCopied"));
+                          }}
+                          className="rounded-md border border-[#D4BE98]/14 bg-[#18181B] hover:bg-[#D4BE98]/[0.08] px-2 py-1 text-[10.5px] font-medium text-[#D4BE98] cursor-pointer"
+                        >
+                          {t("settings.browserExtCopyToken")}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={regenTokenBusy}
+                          onClick={async () => {
+                            setRegenTokenBusy(true);
+                            try {
+                              const nextSt = await api.regenerateBrowserBridgeToken();
+                              setBridgeStatus(nextSt);
+                              onNotify("info", t("settings.browserExtTokenRegened"));
+                            } catch (e) {
+                              onNotify("error", t("toast.saveFailed"), String(e));
+                            } finally {
+                              setRegenTokenBusy(false);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#D4BE98]/14 bg-[#18181B] hover:bg-[#D4BE98]/[0.08] px-2 py-1 text-[10.5px] font-medium text-[#99896E] hover:text-[#EAE0CC] disabled:opacity-50 cursor-pointer"
+                        >
+                          <RefreshCw className={`h-3 w-3 ${regenTokenBusy ? "animate-spin" : ""}`} />
+                          <span>{t("settings.browserExtRegenToken")}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
 
               {!isAndroid && (
                 <section className="rounded-xl border border-[#D4BE98]/12 bg-[#222226] p-4">

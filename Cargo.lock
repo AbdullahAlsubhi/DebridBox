@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "debrid-core"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -784,7 +784,7 @@ dependencies = [
 
 [[package]]
 name = "debridrelay"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "base64 0.22.1",
  "debrid-core",

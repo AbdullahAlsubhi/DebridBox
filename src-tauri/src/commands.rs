@@ -38,9 +38,24 @@ pub fn get_settings(engine: State<'_, AppEngine>) -> CmdResult<AppSettings> {
 #[tauri::command]
 pub async fn update_settings(
     engine: State<'_, AppEngine>,
-    settings: AppSettings,
+    bridge: State<'_, crate::browser_bridge::BrowserBridgeState>,
+    mut settings: AppSettings,
 ) -> CmdResult<AppSettings> {
+    // Preserve auto-generated browser bridge token if UI omitted or blanked it
+    if settings.browser_bridge_token.trim().is_empty() {
+        if let Ok(cur) = engine.get_settings() {
+            if !cur.browser_bridge_token.trim().is_empty() {
+                settings.browser_bridge_token = cur.browser_bridge_token;
+            }
+        }
+    }
     let saved = engine.update_settings(settings).await.map_err(err_str)?;
+    let (ext_dir, _) = bridge.extension_dirs().await;
+    let _ = crate::browser_bridge::sync_extension_files(
+        &ext_dir,
+        saved.browser_bridge_port,
+        &saved.browser_bridge_token,
+    );
     #[cfg(target_os = "android")]
     crate::android_bridge::set_oled_theme(saved.theme == "oled");
     Ok(saved)
@@ -413,9 +428,12 @@ pub async fn download_cloud_file(
     save_dir: Option<String>,
     fetch_subtitles: Option<bool>,
     selected_file_ids: Option<Vec<String>>,
+    relative_path: Option<String>,
+    root_folder: Option<String>,
+    expected_md5: Option<String>,
 ) -> CmdResult<DownloadTask> {
     engine
-        .download_cloud_file_with_options(
+        .download_cloud_file_full(
             &item_id,
             file_id.as_deref(),
             file_name,
@@ -425,6 +443,9 @@ pub async fn download_cloud_file(
             save_dir,
             fetch_subtitles,
             selected_file_ids,
+            relative_path,
+            root_folder,
+            expected_md5,
         )
         .await
         .map_err(err_str)
@@ -1137,6 +1158,17 @@ pub async fn verify_file_checksum(
 }
 
 #[tauri::command]
+pub async fn verify_download_integrity(
+    engine: State<'_, AppEngine>,
+    id: String,
+) -> CmdResult<ChecksumResult> {
+    engine
+        .verify_download_integrity(&id)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
 pub fn export_settings_bundle(
     engine: State<'_, AppEngine>,
     include_api_keys: bool,
@@ -1502,8 +1534,9 @@ pub async fn download_and_install_update(
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
+        // NOTE: CREATE_NO_WINDOW and DETACHED_PROCESS are mutually exclusive in CreateProcessW;
+        // use CREATE_NO_WINDOW alone so powershell.exe always launches reliably without a console flash.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
 
         let current_pid = std::process::id();
         let current_exe = std::env::current_exe()
@@ -1517,41 +1550,163 @@ pub async fn download_and_install_update(
         // Escape single quotes for PowerShell single-quoted literals
         let ps_dest = dest_str.replace('\'', "''");
         let ps_exe = current_exe.replace('\'', "''");
+        let ps_ver = clean_ver.trim_start_matches(['v', 'V']).replace('\'', "''");
+        let ps_ext = ext.replace('\'', "''");
         let helper_path = update_dir.join("apply_update.ps1");
 
-        let install_step = if ext == "msi" {
-            format!(
-                "Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i','{ps_dest}','/passive' -PassThru -Wait | Out-Null"
-            )
-        } else {
-            format!(
-                "Start-Process -FilePath '{ps_dest}' -ArgumentList '/S','/UPDATE' -PassThru -Wait | Out-Null"
-            )
-        };
-
         let helper_script = format!(
-            r#"$ErrorActionPreference = 'SilentlyContinue'
+            r#"$ErrorActionPreference = 'Continue'
+$logPath = Join-Path $env:TEMP 'debridrelay_update.log'
+function Write-UpdLog([string]$msg) {{
+    try {{
+        Add-Content -LiteralPath $logPath -Value ("[" + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + "] " + $msg) -ErrorAction SilentlyContinue
+    }} catch {{}}
+}}
+
 $targetPid = {current_pid}
-for ($i = 0; $i -lt 40; $i++) {{
-    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) {{ break }}
+$installer = '{ps_dest}'
+$currentExe = '{ps_exe}'
+$expectedVer = '{ps_ver}'
+$ext = '{ps_ext}'
+
+Write-UpdLog "=== Starting DebridRelay update to $expectedVer (pid=$targetPid, exe=$currentExe, installer=$installer) ==="
+
+# 1. Wait for current process + any other DebridRelay instances to exit cleanly
+for ($i = 0; $i -lt 45; $i++) {{
+    $procs = Get-Process -Name 'debridrelay' -ErrorAction SilentlyContinue
+    if (-not $procs) {{ break }}
     Start-Sleep -Milliseconds 150
 }}
-if (Get-Process -Id $targetPid -ErrorAction SilentlyContinue) {{
-    Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
+$stillRunning = Get-Process -Name 'debridrelay' -ErrorAction SilentlyContinue
+if ($stillRunning) {{
+    Write-UpdLog "Force-stopping remaining debridrelay processes..."
+    $stillRunning | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 600
+}}
+
+# 2. Decide writable install directory so NSIS installs to the exact folder we relaunch from
+$currentDir = if ($currentExe) {{ Split-Path -Parent $currentExe }} else {{ Join-Path $env:LOCALAPPDATA 'DebridRelay' }}
+$dirWritable = $false
+try {{
+    if (Test-Path -LiteralPath $currentDir) {{
+        $probe = Join-Path $currentDir ".debridrelay_upd_probe_$PID"
+        [System.IO.File]::WriteAllText($probe, 'ok')
+        Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+        $dirWritable = $true
+    }}
+}} catch {{
+    $dirWritable = $false
+}}
+
+$installDir = if ($dirWritable) {{ $currentDir }} else {{ Join-Path $env:LOCALAPPDATA 'DebridRelay' }}
+$targetExe = Join-Path $installDir 'debridrelay.exe'
+Write-UpdLog "Target installDir=$installDir (currentDirWritable=$dirWritable)"
+
+# 3. Wait until targetExe is no longer locked by OS/WebView2/Defender AND installer is readable
+function Wait-FileUnlocked([string]$path, [bool]$forWrite) {{
+    if (-not (Test-Path -LiteralPath $path)) {{ return $true }}
+    for ($w = 0; $w -lt 50; $w++) {{
+        try {{
+            $access = if ($forWrite) {{ [System.IO.FileAccess]::ReadWrite }} else {{ [System.IO.FileAccess]::Read }}
+            $share = if ($forWrite) {{ [System.IO.FileShare]::None }} else {{ [System.IO.FileShare]::Read }}
+            $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, $access, $share)
+            $fs.Close()
+            $fs.Dispose()
+            return $true
+        }} catch {{
+            Start-Sleep -Milliseconds 200
+        }}
+    }}
+    return $false
+}}
+
+$exeUnlocked = Wait-FileUnlocked $targetExe $true
+$instReady = Wait-FileUnlocked $installer $false
+Write-UpdLog "Lock check: targetExeUnlocked=$exeUnlocked installerReady=$instReady"
+
+function Get-ExeVersion([string]$path) {{
+    try {{
+        if (Test-Path -LiteralPath $path) {{
+            return ((Get-Item -LiteralPath $path).VersionInfo.ProductVersion).Trim()
+        }}
+    }} catch {{}}
+    return ''
+}}
+
+$beforeVer = Get-ExeVersion $targetExe
+$beforeMtime = if (Test-Path -LiteralPath $targetExe) {{ (Get-Item -LiteralPath $targetExe).LastWriteTimeUtc.Ticks }} else {{ 0 }}
+
+# 4. Run installer with explicit /D= (NSIS requires /D= to be the VERY LAST unquoted argument!)
+function Invoke-SilentInstall() {{
+    try {{
+        if ($ext -eq 'msi') {{
+            $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList "/i `"$installer`" /passive" -PassThru -Wait -ErrorAction Stop
+            return $p.ExitCode
+        }} else {{
+            # Pass single raw string so NSIS sees exact `/S /UPDATE /D=<path>` even when username contains spaces
+            $rawArgs = "/S /UPDATE /D=$installDir"
+            Write-UpdLog "Running: $installer $rawArgs"
+            $p = Start-Process -FilePath $installer -ArgumentList $rawArgs -PassThru -Wait -ErrorAction Stop
+            return $p.ExitCode
+        }}
+    }} catch {{
+        Write-UpdLog "Start-Process failed: $($_.Exception.Message)"
+        return -1
+    }}
+}}
+
+$updated = $false
+for ($attempt = 1; $attempt -le 2; $attempt++) {{
+    $code = Invoke-SilentInstall
     Start-Sleep -Milliseconds 400
+    $afterVer = Get-ExeVersion $targetExe
+    $afterMtime = if (Test-Path -LiteralPath $targetExe) {{ (Get-Item -LiteralPath $targetExe).LastWriteTimeUtc.Ticks }} else {{ 0 }}
+    Write-UpdLog "Attempt $attempt exitCode=$code beforeVer=$beforeVer afterVer=$afterVer expected=$expectedVer mtimeChanged=$($afterMtime -ne $beforeMtime)"
+
+    if ($code -eq 0 -and (Test-Path -LiteralPath $targetExe)) {{
+        $verMatched = $false
+        if ($expectedVer -and $expectedVer -ne 'latest' -and $afterVer) {{
+            $verMatched = ($afterVer -eq $expectedVer) -or ($afterVer.StartsWith("$expectedVer.")) -or ($afterVer.StartsWith("$expectedVer-"))
+        }} else {{
+            $verMatched = ($afterMtime -ne $beforeMtime) -or (-not $beforeVer)
+        }}
+        if ($verMatched) {{
+            $updated = $true
+            break
+        }}
+    }}
+    Write-UpdLog "Attempt $attempt did not verify updated binary; waiting before retry..."
+    Get-Process -Name 'debridrelay' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 1200
+    $null = Wait-FileUnlocked $targetExe $true
 }}
-{install_step}
-$relaunch = '{ps_exe}'
-if (-not (Test-Path -LiteralPath $relaunch)) {{
-    $relaunch = Join-Path $env:LOCALAPPDATA 'DebridRelay\debridrelay.exe'
+
+if (-not $updated) {{
+    # Fallback: launch interactive installer UI so the update still succeeds instead of silently relaunching the old app!
+    Write-UpdLog "Silent update could not verify new version; launching interactive installer UI."
+    try {{
+        if ($ext -eq 'msi') {{
+            Start-Process -FilePath 'msiexec.exe' -ArgumentList "/i `"$installer`""
+        }} else {{
+            Start-Process -FilePath $installer -ArgumentList '/UPDATE'
+        }}
+    }} catch {{
+        Write-UpdLog "Interactive fallback failed: $($_.Exception.Message)"
+        if (Test-Path -LiteralPath $targetExe) {{ Start-Process -FilePath $targetExe }}
+    }}
+    Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+    exit 1
 }}
+
+# 5. Refresh Start Menu shortcut & Windows icon cache, then relaunch the updated binary
+$relaunch = $targetExe
 try {{
     $programsDir = [Environment]::GetFolderPath('Programs')
     if ([string]::IsNullOrWhiteSpace($programsDir)) {{
         $programsDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
     }}
     $lnkPath = Join-Path $programsDir 'DebridRelay.lnk'
-    if ((Test-Path -LiteralPath $relaunch) -and (-not (Test-Path -LiteralPath $lnkPath))) {{
+    if (Test-Path -LiteralPath $relaunch) {{
         $wsh = New-Object -ComObject WScript.Shell
         $sc = $wsh.CreateShortcut($lnkPath)
         $sc.TargetPath = $relaunch
@@ -1565,10 +1720,12 @@ try {{
     Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class DbxUpdIcon {{ [DllImport("shell32.dll")] public static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2); }}'
     [DbxUpdIcon]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
 }} catch {{}}
+
+Write-UpdLog "Update verified! Relaunching $relaunch"
 if (Test-Path -LiteralPath $relaunch) {{
     Start-Process -FilePath $relaunch
 }}
-Remove-Item -LiteralPath '{ps_dest}' -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
 "#
         );
@@ -1585,7 +1742,7 @@ Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
                 "-File",
                 &helper_path.to_string_lossy(),
             ])
-            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(err_str)?;
 
@@ -1779,4 +1936,176 @@ pub async fn test_media_server_rescan(
         .test_media_server_rescan(&kind, &url, &token)
         .await
         .map_err(err_str)
+}
+
+// ---- Browser Extension Bridge & Desktop Autostart ----
+
+#[tauri::command]
+pub async fn get_browser_bridge_status(
+    engine: State<'_, AppEngine>,
+    bridge: State<'_, crate::browser_bridge::BrowserBridgeState>,
+) -> CmdResult<crate::browser_bridge::BrowserBridgeStatus> {
+    let _ = engine.ensure_browser_bridge_credentials().await;
+    Ok(bridge.status(&engine).await)
+}
+
+#[tauri::command]
+pub async fn open_browser_extension_folder(
+    engine: State<'_, AppEngine>,
+    bridge: State<'_, crate::browser_bridge::BrowserBridgeState>,
+    firefox: Option<bool>,
+) -> CmdResult<String> {
+    let (port, token) = engine
+        .ensure_browser_bridge_credentials()
+        .await
+        .map_err(err_str)?;
+    let (ext_dir, ff_dir) = bridge.extension_dirs().await;
+    crate::browser_bridge::sync_extension_files(&ext_dir, port, &token).map_err(err_str)?;
+
+    let target = if firefox.unwrap_or(false) {
+        ff_dir
+    } else {
+        ext_dir
+    };
+    let target_str = target.to_string_lossy().to_string();
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&target)
+            .spawn()
+            .map_err(err_str)?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(&target).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(&target).spawn();
+    }
+
+    Ok(target_str)
+}
+
+#[tauri::command]
+pub async fn regenerate_browser_bridge_token(
+    engine: State<'_, AppEngine>,
+    bridge: State<'_, crate::browser_bridge::BrowserBridgeState>,
+) -> CmdResult<crate::browser_bridge::BrowserBridgeStatus> {
+    let token = engine
+        .regenerate_browser_bridge_token()
+        .await
+        .map_err(err_str)?;
+    let settings = engine.get_settings().map_err(err_str)?;
+    let (ext_dir, _) = bridge.extension_dirs().await;
+    crate::browser_bridge::sync_extension_files(&ext_dir, settings.browser_bridge_port, &token)
+        .map_err(err_str)?;
+    Ok(bridge.status(&engine).await)
+}
+
+#[tauri::command]
+pub fn get_autostart_enabled() -> CmdResult<bool> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = std::process::Command::new("reg.exe")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "DebridRelay",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(err_str)?;
+        return Ok(out.status.success());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(cfg) = dirs::config_dir() {
+            return Ok(cfg.join("autostart").join("debridrelay.desktop").exists());
+        }
+        return Ok(false);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub fn set_autostart_enabled(enabled: bool) -> CmdResult<bool> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if enabled {
+            let exe = std::env::current_exe()
+                .map_err(err_str)?
+                .to_string_lossy()
+                .to_string();
+            let cmd_val = format!("\"{exe}\" --minimized");
+            let out = std::process::Command::new("reg.exe")
+                .args([
+                    "add",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    "DebridRelay",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &cmd_val,
+                    "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(err_str)?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+            }
+            return Ok(true);
+        } else {
+            let _ = std::process::Command::new("reg.exe")
+                .args([
+                    "delete",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    "DebridRelay",
+                    "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            return Ok(false);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Some(cfg) = dirs::config_dir() else {
+            return Err("Could not locate ~/.config directory".into());
+        };
+        let dir = cfg.join("autostart");
+        let file = dir.join("debridrelay.desktop");
+        if enabled {
+            let exe = std::env::current_exe()
+                .map_err(err_str)?
+                .to_string_lossy()
+                .to_string();
+            std::fs::create_dir_all(&dir).map_err(err_str)?;
+            let content = format!(
+                "[Desktop Entry]\nType=Application\nName=DebridRelay\nExec=\"{exe}\" --minimized\nX-GNOME-Autostart-enabled=true\n"
+            );
+            std::fs::write(&file, content).map_err(err_str)?;
+            return Ok(true);
+        } else {
+            let _ = std::fs::remove_file(&file);
+            return Ok(false);
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = enabled;
+        Ok(false)
+    }
 }

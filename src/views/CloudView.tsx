@@ -327,6 +327,9 @@ export const CloudView = memo(function CloudView({
             accountId: resolvedItem.account_id,
             saveDir: choice.dir,
             fetchSubtitles: choice.fetchSubtitles,
+            relativePath: f.name,
+            rootFolder: resolvedItem.name,
+            expectedMd5: f.md5 ?? null,
           });
           queuedFiles++;
         } else if (asSeparateZips) {
@@ -357,6 +360,9 @@ export const CloudView = memo(function CloudView({
               accountId: resolvedItem.account_id,
               saveDir: targetDir,
               fetchSubtitles: choice.fetchSubtitles,
+              relativePath: f.name,
+              rootFolder: resolvedItem.name,
+              expectedMd5: f.md5 ?? null,
             });
             queuedFiles++;
           }
@@ -440,6 +446,9 @@ export const CloudView = memo(function CloudView({
         accountId: resolvedItem.account_id,
         saveDir: choice.dir,
         fetchSubtitles: choice.fetchSubtitles,
+        relativePath: firstFile ? firstFile.name : null,
+        rootFolder: resolvedItem.name,
+        expectedMd5: firstFile ? firstFile.md5 ?? null : null,
       });
       onNotify("success", t("toast.downloadStartedPlain"), firstFile?.short_name ?? resolvedItem.name);
       onDownloadStarted();

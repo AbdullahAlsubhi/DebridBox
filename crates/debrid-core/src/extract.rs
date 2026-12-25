@@ -343,7 +343,117 @@ pub fn extract_zip_standard(archive: &Path) -> Result<PathBuf> {
     Ok(out_dir)
 }
 
-/// Computes SHA-256 or MD5 checksum of a file in streaming 1 MiB chunks.
+/// Minimal pure-Rust streaming FIPS 180-4 SHA-1 implementation (for `.sha1` sidecar verification).
+struct StreamingSha1 {
+    state: [u32; 5],
+    block: [u8; 64],
+    block_len: usize,
+    total_bits: u64,
+}
+
+impl StreamingSha1 {
+    fn new() -> Self {
+        Self {
+            state: [
+                0x6745_2301,
+                0xEFCD_AB89,
+                0x98BA_DCFE,
+                0x1032_5476,
+                0xC3D2_E1F0,
+            ],
+            block: [0u8; 64],
+            block_len: 0,
+            total_bits: 0,
+        }
+    }
+
+    fn compress(state: &mut [u32; 5], chunk: &[u8; 64]) {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = *state;
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC_u32),
+                _ => (b ^ c ^ d, 0xCA62_C1D6u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+        state[4] = state[4].wrapping_add(e);
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_bits = self.total_bits.wrapping_add((data.len() as u64).wrapping_mul(8));
+        if self.block_len > 0 {
+            let take = (64 - self.block_len).min(data.len());
+            self.block[self.block_len..self.block_len + take].copy_from_slice(&data[..take]);
+            self.block_len += take;
+            data = &data[take..];
+            if self.block_len == 64 {
+                let block = self.block;
+                Self::compress(&mut self.state, &block);
+                self.block_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[..64]);
+            Self::compress(&mut self.state, &block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.block[..data.len()].copy_from_slice(data);
+            self.block_len = data.len();
+        }
+    }
+
+    fn finalize(mut self) -> [u8; 20] {
+        self.block[self.block_len] = 0x80;
+        self.block_len += 1;
+        if self.block_len > 56 {
+            self.block[self.block_len..64].fill(0);
+            let block = self.block;
+            Self::compress(&mut self.state, &block);
+            self.block_len = 0;
+        }
+        self.block[self.block_len..56].fill(0);
+        self.block[56..64].copy_from_slice(&self.total_bits.to_be_bytes());
+        let block = self.block;
+        Self::compress(&mut self.state, &block);
+        let mut out = [0u8; 20];
+        for (i, word) in self.state.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+}
+
+/// Computes SHA-256, SHA-1, or MD5 checksum of a file in streaming 1 MiB chunks.
 pub fn compute_file_checksum(
     path: &Path,
     algorithm: &str,
@@ -359,7 +469,7 @@ pub fn compute_file_checksum(
     let mut file = File::open(path)?;
     let mut buf = vec![0u8; 1024 * 1024];
 
-    let digest = match algo.as_str() {
+    let (norm_algo, digest) = match algo.as_str() {
         "sha256" | "sha-256" => {
             let mut hasher = Sha256::new();
             loop {
@@ -369,7 +479,18 @@ pub fn compute_file_checksum(
                 }
                 hasher.update(&buf[..n]);
             }
-            hex::encode(hasher.finalize())
+            ("sha256", hex::encode(hasher.finalize()))
+        }
+        "sha1" | "sha-1" => {
+            let mut hasher = StreamingSha1::new();
+            loop {
+                let n = file.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
+            ("sha1", hex::encode(hasher.finalize()))
         }
         "md5" => {
             let mut hasher = Md5::new();
@@ -380,11 +501,11 @@ pub fn compute_file_checksum(
                 }
                 hasher.update(&buf[..n]);
             }
-            hex::encode(hasher.finalize())
+            ("md5", hex::encode(hasher.finalize()))
         }
         other => {
             return Err(DebridError::InvalidInput(format!(
-                "Unsupported checksum algorithm '{other}' (use sha256 or md5)"
+                "Unsupported checksum algorithm '{other}' (use sha256, sha1, or md5)"
             )));
         }
     };
@@ -395,11 +516,7 @@ pub fn compute_file_checksum(
         .map(|e| e == digest);
 
     Ok(ChecksumResult {
-        algorithm: if algo.starts_with("sha") {
-            "sha256".into()
-        } else {
-            "md5".into()
-        },
+        algorithm: norm_algo.into(),
         digest,
         expected_match,
     })
@@ -443,6 +560,10 @@ mod tests {
 
         let md = compute_file_checksum(&p, "md5", Some("5d41402abc4b2a76b9719d911017c592")).unwrap();
         assert_eq!(md.expected_match, Some(true));
+
+        let sha1 = compute_file_checksum(&p, "sha1", Some("aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d")).unwrap();
+        assert_eq!(sha1.expected_match, Some(true));
+        assert_eq!(sha1.algorithm, "sha1");
 
         let bad = compute_file_checksum(&p, "md5", Some("0000")).unwrap();
         assert_eq!(bad.expected_match, Some(false));

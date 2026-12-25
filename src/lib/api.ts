@@ -8,6 +8,8 @@ import type {
   AccountWithInfo,
   AddTorrentResult,
   AppSettings,
+  BrowserBridgeStatus,
+  BrowserCapturedEvent,
   ChecksumResult,
   CloudItem,
   CloudItemKind,
@@ -230,6 +232,9 @@ export const api = {
     saveDir?: string | null;
     fetchSubtitles?: boolean | null;
     selectedFileIds?: string[] | null;
+    relativePath?: string | null;
+    rootFolder?: string | null;
+    expectedMd5?: string | null;
   }) =>
     invoke<DownloadTask>("download_cloud_file", {
       itemId: params.itemId,
@@ -241,6 +246,9 @@ export const api = {
       saveDir: params.saveDir ?? null,
       fetchSubtitles: params.fetchSubtitles ?? null,
       selectedFileIds: params.selectedFileIds ?? null,
+      relativePath: params.relativePath ?? null,
+      rootFolder: params.rootFolder ?? null,
+      expectedMd5: params.expectedMd5 ?? null,
     }),
 
   // Local Multi-Connection Downloader
@@ -374,6 +382,21 @@ export const api = {
     handler: (summary: WatchCheckSummary) => void
   ): Promise<UnlistenFn> =>
     listen<WatchCheckSummary>("watchlist:matches", (e) => handler(e.payload)),
+
+  // Browser Integration & Desktop Autostart
+  getBrowserBridgeStatus: () =>
+    invoke<BrowserBridgeStatus>("get_browser_bridge_status"),
+  openBrowserExtensionFolder: (firefox = false) =>
+    invoke<string>("open_browser_extension_folder", { firefox }),
+  regenerateBrowserBridgeToken: () =>
+    invoke<BrowserBridgeStatus>("regenerate_browser_bridge_token"),
+  onBrowserCaptured: (
+    handler: (evt: BrowserCapturedEvent) => void
+  ): Promise<UnlistenFn> =>
+    listen<BrowserCapturedEvent>("browser:captured", (e) => handler(e.payload)),
+  getAutostartEnabled: () => invoke<boolean>("get_autostart_enabled"),
+  setAutostartEnabled: (enabled: boolean) =>
+    invoke<boolean>("set_autostart_enabled", { enabled }),
   testMediaServerRescan: (kind: string, url: string, token: string) =>
     invoke<string>("test_media_server_rescan", { kind, url, token }),
 
@@ -437,6 +460,8 @@ export const api = {
       algorithm,
       expected: expected ?? null,
     }),
+  verifyDownloadIntegrity: (id: string) =>
+    invoke<ChecksumResult>("verify_download_integrity", { id }),
   exportSettingsBundle: (includeApiKeys = false) =>
     invoke<string>("export_settings_bundle", { includeApiKeys }),
   importSettingsBundle: (json: string) =>

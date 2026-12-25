@@ -87,6 +87,7 @@ impl AllDebridProvider {
                     short_name: name,
                     size,
                     direct_link: Some(link.to_string()),
+                    md5: None,
                 });
             }
         }

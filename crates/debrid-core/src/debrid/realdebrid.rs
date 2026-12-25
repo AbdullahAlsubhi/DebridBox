@@ -108,6 +108,7 @@ impl RealDebridProvider {
                 },
                 size: if t.links.len() == 1 { t.bytes } else { 0 },
                 direct_link: Some(link.clone()),
+                md5: None,
             })
             .collect();
 
@@ -220,6 +221,7 @@ impl DebridProvider for RealDebridProvider {
                         short_name: short,
                         size: f.bytes,
                         direct_link: Some(link.clone()),
+                        md5: None,
                     }
                 })
                 .collect()
@@ -241,6 +243,7 @@ impl DebridProvider for RealDebridProvider {
                     },
                     size: if info.links.len() == 1 { info.bytes } else { 0 },
                     direct_link: Some(link.clone()),
+                    md5: None,
                 })
                 .collect()
         };

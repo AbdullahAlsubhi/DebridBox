@@ -1,4 +1,6 @@
+pub mod checksum;
 pub mod disk;
+pub mod hls;
 pub mod planner;
 pub mod sparse;
 pub mod state;
@@ -17,8 +19,8 @@ use chrono::Utc;
 use futures_util::future::join_all;
 use futures_util::StreamExt;
 use reqwest::header::{
-    ACCEPT_ENCODING, ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, ETAG,
-    LAST_MODIFIED, RANGE,
+    HeaderName, HeaderValue, ACCEPT_ENCODING, ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_LENGTH,
+    CONTENT_RANGE, ETAG, LAST_MODIFIED, RANGE,
 };
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -152,6 +154,97 @@ async fn remove_dir_with_retry(path: &Path) {
     }
 }
 
+/// Applies safe user/browser-captured request headers (`Cookie`, `Referer`, `User-Agent`,
+/// `Authorization`, `Accept`, `Accept-Language`, `Origin`) while ignoring hop-by-hop or framing
+/// headers that the segmented download engine controls directly (`Range`, `Host`, `Accept-Encoding`).
+fn apply_custom_headers(
+    mut req: reqwest::RequestBuilder,
+    headers: Option<&HashMap<String, String>>,
+) -> reqwest::RequestBuilder {
+    let Some(map) = headers else {
+        return req;
+    };
+    for (raw_name, raw_val) in map {
+        let lower = raw_name.trim().to_ascii_lowercase();
+        let allowed = matches!(
+            lower.as_str(),
+            "cookie"
+                | "referer"
+                | "user-agent"
+                | "authorization"
+                | "accept"
+                | "accept-language"
+                | "origin"
+        );
+        if !allowed {
+            continue;
+        }
+        let val = raw_val.trim();
+        if val.is_empty() || val.contains('\r') || val.contains('\n') {
+            continue;
+        }
+        if let (Ok(hn), Ok(hv)) = (
+            HeaderName::from_bytes(lower.as_bytes()),
+            HeaderValue::from_str(val),
+        ) {
+            req = req.header(hn, hv);
+        }
+    }
+    req
+}
+
+fn sanitize_request_headers(
+    headers: Option<HashMap<String, String>>,
+) -> Option<HashMap<String, String>> {
+    let map = headers?;
+    let mut clean = HashMap::new();
+    for (k, v) in map {
+        let lower = k.trim().to_ascii_lowercase();
+        if !matches!(
+            lower.as_str(),
+            "cookie"
+                | "referer"
+                | "user-agent"
+                | "authorization"
+                | "accept"
+                | "accept-language"
+                | "origin"
+        ) {
+            continue;
+        }
+        let val = v.trim();
+        if !val.is_empty() && !val.contains('\r') && !val.contains('\n') && val.len() <= 32_768 {
+            clean.insert(lower, val.to_string());
+        }
+    }
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+fn concise_cloud_sidecar_label(file: &crate::models::CloudFile, item_name: &str) -> String {
+    let norm_name = file.name.trim().replace('\\', "/");
+    let norm_root = item_name.trim().trim_matches(['/', '\\']).replace('\\', "/");
+    if !norm_root.is_empty() && norm_name.len() > norm_root.len() + 1 {
+        let prefix = format!("{norm_root}/");
+        if norm_name
+            .get(..prefix.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(&prefix))
+        {
+            let rest = norm_name[prefix.len()..].trim_start_matches('/');
+            if !rest.is_empty() {
+                return rest.to_string();
+            }
+        }
+    }
+    if !file.short_name.trim().is_empty() {
+        return file.short_name.trim().to_string();
+    }
+    norm_name
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StopSignal {
     Running,
@@ -166,9 +259,21 @@ struct ActiveControl {
     done_rx: watch::Receiver<bool>,
 }
 
+type VerifyOutcome = std::result::Result<crate::models::ChecksumResult, String>;
+
 struct DownloadInner {
     tasks: RwLock<HashMap<String, DownloadTask>>,
     controls: Mutex<HashMap<String, ActiveControl>>,
+    /// Per-task lifecycle lock serializing pause/resume/cancel/remove so rapid or concurrent
+    /// state transitions for the same download ID never interleave or double-start.
+    task_op_locks: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Single-flight tracker for in-flight integrity verification jobs so triggering verification
+    /// twice on a large file (e.g. 72 GB) joins the running hash instead of duplicating disk I/O
+    /// or leaving the task stuck in `"verifying"`.
+    verifying_tasks: Mutex<HashMap<String, watch::Receiver<Option<VerifyOutcome>>>>,
+    /// Short-lived cache of fetched cloud sidecar checksum manifests (`(account_id, item_id, file_id)`),
+    /// so verifying multiple files in a torrent pack only downloads e.g. `MD5/pack-bins.md5` once.
+    sidecar_cache: Mutex<HashMap<(String, String, String), (Instant, String)>>,
     next_run_id: AtomicU64,
     storage: Arc<Storage>,
     settings: RwLock<AppSettings>,
@@ -341,6 +446,9 @@ impl DownloadManager {
         let inner = Arc::new(DownloadInner {
             tasks: RwLock::new(map),
             controls: Mutex::new(HashMap::new()),
+            task_op_locks: std::sync::Mutex::new(HashMap::new()),
+            verifying_tasks: Mutex::new(HashMap::new()),
+            sidecar_cache: Mutex::new(HashMap::new()),
             next_run_id: AtomicU64::new(1),
             storage,
             settings: RwLock::new(settings),
@@ -360,6 +468,14 @@ impl DownloadManager {
         });
 
         Ok(Self { inner })
+    }
+
+    fn task_op_lock(&self, id: &str) -> Arc<Mutex<()>> {
+        let mut guard = self.inner.task_op_locks.lock().unwrap();
+        guard
+            .entry(id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<DownloadsSnapshot> {
@@ -542,6 +658,62 @@ impl DownloadManager {
         cloud_source: Option<CloudDownloadSource>,
         auto_subtitles_override: Option<bool>,
     ) -> Result<DownloadTask> {
+        self.enqueue_with_headers(
+            url,
+            suggested_name,
+            save_dir,
+            source_provider,
+            connections_override,
+            cloud_source,
+            auto_subtitles_override,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn enqueue_with_headers(
+        &self,
+        url: String,
+        suggested_name: Option<String>,
+        save_dir: Option<String>,
+        source_provider: Option<DebridProviderKind>,
+        connections_override: Option<usize>,
+        cloud_source: Option<CloudDownloadSource>,
+        auto_subtitles_override: Option<bool>,
+        request_headers: Option<HashMap<String, String>>,
+    ) -> Result<DownloadTask> {
+        self.enqueue_full(
+            url,
+            suggested_name,
+            save_dir,
+            source_provider,
+            connections_override,
+            cloud_source,
+            auto_subtitles_override,
+            request_headers,
+            None,
+            None,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn enqueue_full(
+        &self,
+        url: String,
+        suggested_name: Option<String>,
+        save_dir: Option<String>,
+        source_provider: Option<DebridProviderKind>,
+        connections_override: Option<usize>,
+        mut cloud_source: Option<CloudDownloadSource>,
+        auto_subtitles_override: Option<bool>,
+        request_headers: Option<HashMap<String, String>>,
+        relative_path: Option<String>,
+        root_folder_hint: Option<String>,
+        expected_md5: Option<String>,
+    ) -> Result<DownloadTask> {
         let trimmed_url = url.trim().to_string();
         let is_cloud_zip =
             trimmed_url.starts_with("cloud-zip://") && cloud_source.as_ref().is_some_and(|s| s.zip);
@@ -560,16 +732,54 @@ impl DownloadManager {
             .unwrap_or_else(|| settings.download_dir.clone());
         std::fs::create_dir_all(&target_dir)?;
 
-        let raw_name = suggested_name
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| guess_filename_from_url(&trimmed_url));
-        let clean_name = sanitize_filename(&raw_name);
-        let file_path = unique_file_path(Path::new(&target_dir), &clean_name);
+        let is_hls = hls::is_hls_url(&trimmed_url);
+        let rel_candidate = relative_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let (dest_dir, clean_name) = if !is_cloud_zip && !is_hls {
+            if let Some(rel) = rel_candidate {
+                resolve_member_destination(
+                    Path::new(&target_dir),
+                    rel,
+                    root_folder_hint.as_deref(),
+                )
+            } else {
+                let raw_name = suggested_name
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| guess_filename_from_url(&trimmed_url));
+                (PathBuf::from(&target_dir), sanitize_filename(&raw_name))
+            }
+        } else {
+            let raw_name = suggested_name
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| guess_filename_from_url(&trimmed_url));
+            let normalized_raw = if is_hls {
+                hls::normalize_hls_filename(&raw_name)
+            } else {
+                raw_name
+            };
+            (PathBuf::from(&target_dir), sanitize_filename(&normalized_raw))
+        };
+
+        std::fs::create_dir_all(&dest_dir)?;
+        let file_path = unique_file_path(&dest_dir, &clean_name);
         let final_name = file_path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(&clean_name)
             .to_string();
+
+        let normalized_md5 = expected_md5
+            .or_else(|| cloud_source.as_ref().and_then(|cs| cs.expected_md5.clone()))
+            .map(|m| m.trim().to_ascii_lowercase())
+            .filter(|m| !m.is_empty());
+        if let (Some(ref mut cs), Some(ref md5_val)) = (&mut cloud_source, &normalized_md5) {
+            if cs.expected_md5.is_none() {
+                cs.expected_md5 = Some(md5_val.clone());
+            }
+        }
 
         let connections = connections_override
             .unwrap_or(settings.connections_per_download)
@@ -615,6 +825,11 @@ impl DownloadManager {
             extract_summary: None,
             remote_host,
             is_sparse: false,
+            expected_md5: normalized_md5,
+            integrity_status: None,
+            integrity_digest: None,
+            integrity_error: None,
+            request_headers: sanitize_request_headers(request_headers),
             created_at: Utc::now().to_rfc3339(),
             completed_at: None,
         };
@@ -650,73 +865,114 @@ impl DownloadManager {
     }
 
     /// Stops (pauses) a download cleanly:
-    /// 1. Marks task `Paused` immediately.
-    /// 2. Signals `StopSignal::Paused` to cancel all in-flight HTTP reads instantaneously.
-    /// 3. Awaits worker settlement (`part.sync_data()` + atomic `.debridmeta.json` + SQLite flush)
-    ///    so a subsequent Resume is 100% race-free and NEVER loses bytes!
+    /// 1. Acquires the per-task lifecycle lock so concurrent pause/resume calls never race.
+    /// 2. Signals `StopSignal::Paused` and marks task `Paused` immediately (canonical lock order:
+    ///    `controls` before `tasks`).
+    /// 3. Awaits full worker cancellation, checkpoint task completion, and final `part.sync_data()`
+    ///    + atomic `.debridmeta.json` + SQLite flush BEFORE logging `"Paused cleanly"` and returning,
+    ///    so a subsequent Resume is 100% race-free and NEVER overlaps or loses bytes!
     pub async fn pause(&self, id: &str) -> Result<()> {
+        let op_lock = self.task_op_lock(id);
+        let _op_guard = op_lock.lock().await;
+
+        let mut paused_without_range = false;
+        let mut transitioned = false;
         let done_rx = {
             let controls = self.inner.controls.lock().await;
+            let mut tasks = self.inner.tasks.write().await;
+            let Some(t) = tasks.get_mut(id) else {
+                return Err(DebridError::NotFound(format!("Download {id}")));
+            };
+            t.waiting_for_network = false;
+            if matches!(
+                t.status,
+                DownloadStatus::Queued | DownloadStatus::Starting | DownloadStatus::Downloading
+            ) {
+                paused_without_range = !t.supports_range && t.downloaded_bytes > 0;
+                t.status = DownloadStatus::Paused;
+                t.speed_bytes_per_sec = 0;
+                t.eta_seconds = None;
+                let _ = self.inner.storage.upsert_download(t);
+                transitioned = true;
+            }
             controls.get(id).map(|ctrl| {
                 let _ = ctrl.stop_tx.send(StopSignal::Paused);
                 ctrl.done_rx.clone()
             })
         };
 
-        let mut paused_without_range = false;
-        {
-            let mut tasks = self.inner.tasks.write().await;
-            if let Some(t) = tasks.get_mut(id) {
-                t.waiting_for_network = false;
-                if matches!(
-                    t.status,
-                    DownloadStatus::Queued
-                        | DownloadStatus::Starting
-                        | DownloadStatus::Downloading
-                ) {
-                    paused_without_range = !t.supports_range && t.downloaded_bytes > 0;
-                    t.status = DownloadStatus::Paused;
-                    t.speed_bytes_per_sec = 0;
-                    t.eta_seconds = None;
-                    let _ = self.inner.storage.upsert_download(t);
-                }
-            } else {
-                return Err(DebridError::NotFound(format!("Download {id}")));
-            }
-        }
-        if paused_without_range {
-            self.record_event(
-                id,
-                "WARN",
-                "Paused (server does not support Range — resuming will restart from 0%)",
-            );
-        } else {
-            self.record_event(id, "INFO", "Paused cleanly (progress saved)");
-        }
+        // Immediately reflect Paused state in UI while workers flush cleanly to disk.
         self.emit_snapshot().await;
 
-        // Wait for active workers to finish closing sockets + flushing part & sidecar to disk!
+        // Wait for ALL active workers, periodic checkpoint task, and authoritative final
+        // `sync_data()` + `.debridmeta.json` + SQLite flush to complete BEFORE claiming paused!
+        let mut settled = true;
         if let Some(rx) = done_rx {
-            wait_settled(rx, Duration::from_secs(8)).await;
+            settled = wait_settled(rx, Duration::from_secs(120)).await;
         }
 
+        if transitioned {
+            if !settled {
+                self.record_event(
+                    id,
+                    "WARN",
+                    "Pause flush timed out waiting for disk I/O to settle",
+                );
+            } else if paused_without_range {
+                self.record_event(
+                    id,
+                    "WARN",
+                    "Paused (server does not support Range — resuming will restart from 0%)",
+                );
+            } else {
+                self.record_event(id, "INFO", "Paused cleanly (progress saved)");
+            }
+        }
+
+        drop(_op_guard);
         self.emit_snapshot().await;
         self.schedule_queued().await;
         Ok(())
     }
 
     /// Resumes a paused, failed, or cancelled download from its exact saved byte offsets.
-    /// Awaits any prior settling worker first (MDM `#1328`) so rapid Stop -> Start never races!
+    /// Serialized per task ID and strictly single-flight:
+    /// - If already actively running, returns `Ok(())` immediately without blocking or restarting.
+    /// - If a prior pause/yield is still flushing, awaits full settlement until `ActiveControl`
+    ///   exits before transitioning back to `Queued`.
     pub async fn resume(&self, id: &str) -> Result<()> {
+        let op_lock = self.task_op_lock(id);
+        let _op_guard = op_lock.lock().await;
+
         let settling_rx = {
             let controls = self.inner.controls.lock().await;
-            controls.get(id).map(|ctrl| ctrl.done_rx.clone())
+            match controls.get(id) {
+                Some(ctrl) if *ctrl.stop_tx.borrow() == StopSignal::Running => {
+                    // Already actively running: strict single-flight no-op!
+                    return Ok(());
+                }
+                Some(ctrl) => Some(ctrl.done_rx.clone()),
+                None => None,
+            }
         };
         if let Some(rx) = settling_rx {
-            wait_settled(rx, Duration::from_secs(8)).await;
+            let settled = wait_settled(rx, Duration::from_secs(120)).await;
+            if !settled {
+                let still_active = self.inner.controls.lock().await.contains_key(id);
+                if still_active {
+                    return Err(DebridError::Other(
+                        "Previous download session is still flushing to disk; try resuming again in a moment".into(),
+                    ));
+                }
+            }
         }
 
         {
+            let controls = self.inner.controls.lock().await;
+            if controls.contains_key(id) {
+                // Another path already owns an active run for this task.
+                return Ok(());
+            }
             let mut tasks = self.inner.tasks.write().await;
             if let Some(t) = tasks.get_mut(id) {
                 if matches!(
@@ -734,6 +990,7 @@ impl DownloadManager {
                 return Err(DebridError::NotFound(format!("Download {id}")));
             }
         }
+        drop(_op_guard);
         self.emit_snapshot().await;
         self.schedule_queued().await;
         Ok(())
@@ -743,9 +1000,12 @@ impl DownloadManager {
     /// `sync_data()` + `.debridmeta.json` + SQLite flush for every active worker!
     pub async fn pause_all(&self) -> Result<usize> {
         let mut count = 0usize;
-        // Mark all active/queued tasks Paused FIRST so exiting workers cannot pull queued items.
-        {
+        // Canonical lock order: `controls` before `tasks`. Mark all active/queued tasks Paused
+        // and signal every active control atomically so exiting workers cannot pull queued items.
+        let wait_list: Vec<(String, watch::Receiver<bool>, bool)> = {
+            let controls = self.inner.controls.lock().await;
             let mut tasks = self.inner.tasks.write().await;
+            let mut no_range_map: HashMap<String, bool> = HashMap::new();
             for t in tasks.values_mut() {
                 t.waiting_for_network = false;
                 if matches!(
@@ -754,6 +1014,7 @@ impl DownloadManager {
                         | DownloadStatus::Starting
                         | DownloadStatus::Downloading
                 ) {
+                    no_range_map.insert(t.id.clone(), !t.supports_range && t.downloaded_bytes > 0);
                     t.status = DownloadStatus::Paused;
                     t.speed_bytes_per_sec = 0;
                     t.eta_seconds = None;
@@ -761,15 +1022,12 @@ impl DownloadManager {
                     count += 1;
                 }
             }
-        }
-
-        let wait_list: Vec<watch::Receiver<bool>> = {
-            let controls = self.inner.controls.lock().await;
             controls
-                .values()
-                .map(|ctrl| {
+                .iter()
+                .map(|(tid, ctrl)| {
                     let _ = ctrl.stop_tx.send(StopSignal::Paused);
-                    ctrl.done_rx.clone()
+                    let no_range = no_range_map.get(tid).copied().unwrap_or(false);
+                    (tid.clone(), ctrl.done_rx.clone(), no_range)
                 })
                 .collect()
         };
@@ -778,12 +1036,28 @@ impl DownloadManager {
 
         // Wait in parallel for every active download to flush its sidecar + SQLite state
         if !wait_list.is_empty() {
-            join_all(
-                wait_list
-                    .into_iter()
-                    .map(|rx| wait_settled(rx, Duration::from_secs(8))),
-            )
+            let results = join_all(wait_list.into_iter().map(|(tid, rx, no_range)| async move {
+                let settled = wait_settled(rx, Duration::from_secs(120)).await;
+                (tid, settled, no_range)
+            }))
             .await;
+            for (tid, settled, no_range) in results {
+                if !settled {
+                    self.record_event(
+                        &tid,
+                        "WARN",
+                        "Pause All flush timed out waiting for disk I/O to settle",
+                    );
+                } else if no_range {
+                    self.record_event(
+                        &tid,
+                        "WARN",
+                        "Paused (server does not support Range — resuming will restart from 0%)",
+                    );
+                } else {
+                    self.record_event(&tid, "INFO", "Paused cleanly (progress saved)");
+                }
+            }
         }
 
         self.emit_snapshot().await;
@@ -805,15 +1079,19 @@ impl DownloadManager {
             join_all(
                 wait_list
                     .into_iter()
-                    .map(|rx| wait_settled(rx, Duration::from_secs(8))),
+                    .map(|rx| wait_settled(rx, Duration::from_secs(120))),
             )
             .await;
         }
 
         let mut count = 0usize;
         {
+            let controls = self.inner.controls.lock().await;
             let mut tasks = self.inner.tasks.write().await;
             for t in tasks.values_mut() {
+                if controls.contains_key(&t.id) {
+                    continue;
+                }
                 if matches!(
                     t.status,
                     DownloadStatus::Paused | DownloadStatus::Failed | DownloadStatus::Cancelled
@@ -904,9 +1182,11 @@ impl DownloadManager {
             .max_concurrent_downloads
             .clamp(1, 10);
 
+        // Canonical lock order: ALWAYS lock `controls` BEFORE `tasks` (prevents lock-order
+        // inversion deadlock with `schedule_queued` / `start_task`).
         let yield_waiters: Vec<watch::Receiver<bool>> = {
-            let mut tasks = self.inner.tasks.write().await;
             let controls = self.inner.controls.lock().await;
+            let mut tasks = self.inner.tasks.write().await;
 
             let mut candidates: Vec<(String, i64, String)> = tasks
                 .values()
@@ -960,7 +1240,7 @@ impl DownloadManager {
             join_all(
                 yield_waiters
                     .into_iter()
-                    .map(|rx| wait_settled(rx, Duration::from_secs(8))),
+                    .map(|rx| wait_settled(rx, Duration::from_secs(120))),
             )
             .await;
         }
@@ -1018,30 +1298,29 @@ impl DownloadManager {
 
     /// Explicitly cancels a download and removes its partial `.debridpart` & `.debridmeta.json` files.
     pub async fn cancel(&self, id: &str) -> Result<()> {
-        let done_rx = {
+        let op_lock = self.task_op_lock(id);
+        let _op_guard = op_lock.lock().await;
+
+        let (done_rx, file_path) = {
             let controls = self.inner.controls.lock().await;
-            controls.get(id).map(|ctrl| {
+            let mut tasks = self.inner.tasks.write().await;
+            let Some(t) = tasks.get_mut(id) else {
+                return Err(DebridError::NotFound(format!("Download {id}")));
+            };
+            t.status = DownloadStatus::Cancelled;
+            t.waiting_for_network = false;
+            t.speed_bytes_per_sec = 0;
+            t.eta_seconds = None;
+            let _ = self.inner.storage.upsert_download(t);
+            let rx = controls.get(id).map(|ctrl| {
                 let _ = ctrl.stop_tx.send(StopSignal::Cancelled);
                 ctrl.done_rx.clone()
-            })
-        };
-
-        let file_path = {
-            let mut tasks = self.inner.tasks.write().await;
-            if let Some(t) = tasks.get_mut(id) {
-                t.status = DownloadStatus::Cancelled;
-                t.waiting_for_network = false;
-                t.speed_bytes_per_sec = 0;
-                t.eta_seconds = None;
-                let _ = self.inner.storage.upsert_download(t);
-                t.file_path.clone()
-            } else {
-                return Err(DebridError::NotFound(format!("Download {id}")));
-            }
+            });
+            (rx, t.file_path.clone())
         };
 
         if let Some(rx) = done_rx {
-            wait_settled(rx, Duration::from_secs(6)).await;
+            wait_settled(rx, Duration::from_secs(60)).await;
         }
 
         remove_file_with_retry(&part_file_path(&file_path)).await;
@@ -1050,13 +1329,18 @@ impl DownloadManager {
             remove_file_with_retry(&meta_file_path(&file_path)).await;
         }
         remove_dir_with_retry(&zip_stage_dir(&file_path)).await;
+        remove_dir_with_retry(&hls::hls_stage_dir(&file_path)).await;
 
+        drop(_op_guard);
         self.emit_snapshot().await;
         self.schedule_queued().await;
         Ok(())
     }
 
     pub async fn remove(&self, id: &str, delete_file: bool) -> Result<()> {
+        let op_lock = self.task_op_lock(id);
+        let _op_guard = op_lock.lock().await;
+
         let done_rx = {
             let controls = self.inner.controls.lock().await;
             controls.get(id).map(|ctrl| {
@@ -1066,7 +1350,7 @@ impl DownloadManager {
         };
 
         if let Some(rx) = done_rx {
-            wait_settled(rx, Duration::from_secs(6)).await;
+            wait_settled(rx, Duration::from_secs(60)).await;
         }
 
         let target_path = self
@@ -1084,6 +1368,7 @@ impl DownloadManager {
                 remove_file_with_retry(&meta_file_path(path_str)).await;
             }
             remove_dir_with_retry(&zip_stage_dir(path_str)).await;
+            remove_dir_with_retry(&hls::hls_stage_dir(path_str)).await;
 
             if delete_file {
                 let p = Path::new(path_str);
@@ -1118,9 +1403,574 @@ impl DownloadManager {
         }
         self.inner.storage.delete_download(id)?;
 
+        drop(_op_guard);
+        if let Ok(mut locks) = self.inner.task_op_locks.lock() {
+            locks.remove(id);
+        }
         self.emit_snapshot().await;
         self.schedule_queued().await;
         Ok(())
+    }
+
+    /// Computes streaming checksum for a completed download (single-flight per download ID),
+    /// resolving an expected hash in priority order:
+    /// 1. Already-stored `expected_md5` on the download task / cloud source
+    /// 2. TorBox API per-file `md5` backfill (logging clearly if TorBox returns `md5: null` or `file_id` is missing)
+    /// 3. Local sidecar checksum manifests (`.md5` / `.sha256` / `.sha1`) in the file's folder, `save_dir`, or `MD5/`-style subfolders
+    /// 4. On-demand cloud torrent sidecar manifests (`<= 1 MiB`, e.g. `MD5/pack-bins.md5`), cached per pack
+    ///
+    /// Persists resolved `expected_md5` + terminal state (`verified` / `mismatch` / `computed` / `error`)
+    /// to SQLite, records timeline events, and broadcasts updated snapshots.
+    ///
+    /// Triggering verification twice while a large file is still hashing safely joins the
+    /// single in-flight verification task instead of starting a second hash or leaving the
+    /// task stuck in `"verifying"`. Transient `"verifying"` is kept in memory only so an
+    /// abrupt app exit can never leave a row stuck in SQLite.
+    pub async fn verify_download_integrity(&self, id: &str) -> Result<crate::models::ChecksumResult> {
+        let mut rx = {
+            let mut in_flight = self.inner.verifying_tasks.lock().await;
+            if let Some(existing_rx) = in_flight.get(id) {
+                existing_rx.clone()
+            } else {
+                // Validate task eligibility & capture metadata BEFORE spawning the single-flight worker
+                let (file_path, save_dir, existing_md5, source_provider, cloud_source, prev_status) = {
+                    let mut tasks = self.inner.tasks.write().await;
+                    let Some(t) = tasks.get_mut(id) else {
+                        return Err(DebridError::NotFound(format!("Download {id}")));
+                    };
+                    if t.status != DownloadStatus::Completed {
+                        return Err(DebridError::InvalidInput(
+                            "Download must finish before verifying file integrity.".into(),
+                        ));
+                    }
+                    let expected = t
+                        .expected_md5
+                        .clone()
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            t.cloud_source
+                                .as_ref()
+                                .and_then(|cs| cs.expected_md5.clone())
+                                .map(|s| s.trim().to_ascii_lowercase())
+                                .filter(|s| !s.is_empty())
+                        });
+                    let prev_status = t
+                        .integrity_status
+                        .clone()
+                        .filter(|s| s != "verifying");
+                    // Keep transient "verifying" in memory only (never write "verifying" to SQLite!)
+                    t.integrity_status = Some("verifying".to_string());
+                    t.integrity_error = None;
+                    (
+                        PathBuf::from(&t.file_path),
+                        PathBuf::from(&t.save_dir),
+                        expected,
+                        t.source_provider,
+                        t.cloud_source.clone(),
+                        prev_status,
+                    )
+                };
+
+                let (tx, rx) = watch::channel::<Option<VerifyOutcome>>(None);
+                in_flight.insert(id.to_string(), rx.clone());
+                drop(in_flight);
+
+                self.emit_snapshot().await;
+
+                let mgr = self.clone();
+                let tid = id.to_string();
+                tokio::spawn(async move {
+                    let outcome = mgr
+                        .run_integrity_verification_job(
+                            &tid,
+                            file_path,
+                            save_dir,
+                            existing_md5,
+                            source_provider,
+                            cloud_source,
+                            prev_status,
+                        )
+                        .await;
+                    {
+                        let mut in_flight = mgr.inner.verifying_tasks.lock().await;
+                        in_flight.remove(&tid);
+                    }
+                    let _ = tx.send(Some(outcome));
+                });
+
+                rx
+            }
+        };
+
+        loop {
+            if let Some(res) = rx.borrow().clone() {
+                return res.map_err(DebridError::Other);
+            }
+            if rx.changed().await.is_err() {
+                return Err(DebridError::Other(
+                    "Integrity verification ended unexpectedly".into(),
+                ));
+            }
+        }
+    }
+
+    async fn persist_expected_md5_during_verify(
+        &self,
+        id: &str,
+        md5_val: &str,
+        prev_status: Option<&str>,
+    ) {
+        let mut tasks = self.inner.tasks.write().await;
+        if let Some(t) = tasks.get_mut(id) {
+            t.expected_md5 = Some(md5_val.to_string());
+            if let Some(ref mut src) = t.cloud_source {
+                src.expected_md5 = Some(md5_val.to_string());
+            }
+            // Persist expected_md5 to SQLite immediately without writing transient "verifying"
+            let mut persist_copy = t.clone();
+            persist_copy.integrity_status = prev_status.map(str::to_string);
+            let _ = self.inner.storage.upsert_download(&persist_copy);
+        }
+    }
+
+    async fn fetch_cloud_sidecar_text(
+        &self,
+        account_id: &str,
+        item_id: &str,
+        kind: CloudItemKind,
+        file: &crate::models::CloudFile,
+    ) -> std::result::Result<String, String> {
+        let cache_key = (
+            account_id.to_string(),
+            item_id.to_string(),
+            file.id.clone(),
+        );
+        const SIDECAR_TTL: Duration = Duration::from_secs(300);
+        {
+            let guard = self.inner.sidecar_cache.lock().await;
+            if let Some((fetched_at, cached)) = guard.get(&cache_key) {
+                if fetched_at.elapsed() < SIDECAR_TTL {
+                    return Ok(cached.clone());
+                }
+            }
+        }
+
+        let direct_url = if let Some(url) = file
+            .direct_link
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+        {
+            url.to_string()
+        } else {
+            let Some(ref refresher) = self.inner.link_refresher else {
+                return Err("no link refresher configured".to_string());
+            };
+            let src = CloudDownloadSource {
+                account_id: account_id.to_string(),
+                item_id: item_id.to_string(),
+                file_id: Some(file.id.clone()),
+                kind,
+                zip: false,
+                selected_file_ids: None,
+                expected_md5: None,
+            };
+            refresher(src)
+                .await
+                .map_err(|e| format!("failed to resolve link: {e}"))?
+        };
+
+        let resp = self
+            .inner
+            .client
+            .get(&direct_url)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(|e| format!("HTTP request failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status().as_u16()));
+        }
+        if let Some(cl) = resp.content_length() {
+            if cl > checksum::MAX_SIDECAR_BYTES {
+                return Err(format!("sidecar exceeds {} bytes ({cl})", checksum::MAX_SIDECAR_BYTES));
+            }
+        }
+
+        let mut buf: Vec<u8> = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| format!("stream error: {e}"))?;
+            if (buf.len() as u64) + (chunk.len() as u64) > checksum::MAX_SIDECAR_BYTES {
+                return Err(format!("sidecar exceeds {} bytes", checksum::MAX_SIDECAR_BYTES));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        if buf.is_empty() {
+            return Err("empty sidecar response".to_string());
+        }
+
+        let text = String::from_utf8_lossy(&buf).into_owned();
+        {
+            let mut guard = self.inner.sidecar_cache.lock().await;
+            guard.retain(|_, (ts, _)| ts.elapsed() < SIDECAR_TTL);
+            if guard.len() >= 32 {
+                if let Some(oldest_key) = guard
+                    .iter()
+                    .min_by_key(|(_, (ts, _))| *ts)
+                    .map(|(k, _)| k.clone())
+                {
+                    guard.remove(&oldest_key);
+                }
+            }
+            guard.insert(cache_key, (Instant::now(), text.clone()));
+        }
+        Ok(text)
+    }
+
+    async fn run_integrity_verification_job(
+        &self,
+        id: &str,
+        file_path: PathBuf,
+        save_dir: PathBuf,
+        mut expected_md5: Option<String>,
+        source_provider: Option<DebridProviderKind>,
+        cloud_source: Option<CloudDownloadSource>,
+        prev_status: Option<String>,
+    ) -> VerifyOutcome {
+        let mut verify_algo: &'static str = "md5";
+        let mut expected_hash: Option<String> = expected_md5.clone();
+        let mut source_desc: Option<String> = expected_md5.as_ref().map(|_| "provider".to_string());
+        let mut fetched_cloud_item: Option<CloudItem> = None;
+        let mut target_cloud_path: Option<String> = None;
+
+        // 1. Backfill `expected_md5` from TorBox API for existing downloads whose `expected_md5` is NULL
+        if expected_hash.is_none() && source_provider == Some(DebridProviderKind::TorBox) {
+            if let Some(ref cs) = cloud_source {
+                if !cs.zip && !cs.item_id.trim().is_empty() {
+                    if let Some(fid) = cs.file_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        if let Some(fetcher) = self.get_cloud_item_fetcher() {
+                            match fetcher(cs.account_id.clone(), cs.item_id.clone(), cs.kind).await {
+                                Ok(item) => {
+                                    if let Some(matched) = item.files.iter().find(|f| f.id.trim() == fid) {
+                                        target_cloud_path = Some(matched.name.clone());
+                                        if let Some(fetched_md5) = matched
+                                            .md5
+                                            .as_deref()
+                                            .map(|m| m.trim().to_ascii_lowercase())
+                                            .filter(|m| !m.is_empty())
+                                        {
+                                            expected_md5 = Some(fetched_md5.clone());
+                                            expected_hash = Some(fetched_md5.clone());
+                                            verify_algo = "md5";
+                                            source_desc = Some("TorBox API".to_string());
+                                            self.persist_expected_md5_during_verify(
+                                                id,
+                                                &fetched_md5,
+                                                prev_status.as_deref(),
+                                            )
+                                            .await;
+                                            self.record_event(
+                                                id,
+                                                "INFO",
+                                                format!("Fetched provider MD5 from TorBox: {fetched_md5}"),
+                                            );
+                                            self.emit_snapshot().await;
+                                        } else {
+                                            let label = if matched.short_name.is_empty() {
+                                                &matched.name
+                                            } else {
+                                                &matched.short_name
+                                            };
+                                            self.record_event(
+                                                id,
+                                                "INFO",
+                                                format!(
+                                                    "TorBox API returned md5: null for file_id={fid} ({label}) — checking sidecar checksum files"
+                                                ),
+                                            );
+                                        }
+                                    } else {
+                                        self.record_event(
+                                            id,
+                                            "WARN",
+                                            format!(
+                                                "TorBox file_id={fid} not found in item {} ({} files) — checking sidecar checksum files",
+                                                cs.item_id,
+                                                item.files.len()
+                                            ),
+                                        );
+                                    }
+                                    fetched_cloud_item = Some(item);
+                                }
+                                Err(e) => {
+                                    self.record_event(
+                                        id,
+                                        "WARN",
+                                        format!("Could not fetch provider MD5 from TorBox: {e}"),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Fallback: discover local sidecar checksum manifests (.md5 / .sha256 / .sha1)
+        // in the file's parent folder, save_dir, and common subfolders like `MD5/`.
+        if expected_hash.is_none() {
+            let fp = file_path.clone();
+            let sd = save_dir.clone();
+            if let Ok(Some(found)) = tokio::task::spawn_blocking(move || {
+                checksum::discover_local_sidecar_checksum(&fp, &sd)
+            })
+            .await
+            {
+                verify_algo = found.algorithm;
+                expected_hash = Some(found.hash.clone());
+                source_desc = Some(format!("sidecar {}", found.source_label));
+                if found.algorithm == "md5" {
+                    expected_md5 = Some(found.hash.clone());
+                    self.persist_expected_md5_during_verify(
+                        id,
+                        &found.hash,
+                        prev_status.as_deref(),
+                    )
+                    .await;
+                    self.emit_snapshot().await;
+                }
+                self.record_event(
+                    id,
+                    "INFO",
+                    format!(
+                        "Found expected {} in local sidecar {}: {}",
+                        found.algorithm.to_ascii_uppercase(),
+                        found.source_label,
+                        found.hash
+                    ),
+                );
+            }
+        }
+
+        // 3. Fallback: if no local sidecar exists and download came from a cloud torrent,
+        // inspect `item.files` for small sidecar manifests (<= 1 MiB, e.g. `MD5/pack-bins.md5`),
+        // fetch on demand (cached per pack), and parse to resolve the expected hash.
+        if expected_hash.is_none() {
+            if let Some(ref cs) = cloud_source {
+                if !cs.zip && !cs.item_id.trim().is_empty() {
+                    if fetched_cloud_item.is_none() {
+                        if let Some(fetcher) = self.get_cloud_item_fetcher() {
+                            match fetcher(cs.account_id.clone(), cs.item_id.clone(), cs.kind).await {
+                                Ok(item) => {
+                                    fetched_cloud_item = Some(item);
+                                }
+                                Err(e) => {
+                                    self.record_event(
+                                        id,
+                                        "WARN",
+                                        format!("Could not inspect cloud torrent for sidecar checksums: {e}"),
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    if let Some(ref item) = fetched_cloud_item {
+                        let target_filename = file_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let target_fid = cs.file_id.as_deref().map(str::trim);
+                        if target_cloud_path.is_none() {
+                            if let Some(fid) = target_fid.filter(|s| !s.is_empty()) {
+                                target_cloud_path = item
+                                    .files
+                                    .iter()
+                                    .find(|f| f.id.trim() == fid)
+                                    .map(|f| f.name.clone());
+                            }
+                        }
+
+                        let mut target_paths = Vec::new();
+                        if let Some(ref cp) = target_cloud_path {
+                            target_paths.push(cp.clone());
+                        }
+                        target_paths.push(file_path.to_string_lossy().to_string());
+                        if let Ok(rel) = file_path.strip_prefix(&save_dir) {
+                            let rel_str = rel.to_string_lossy().to_string();
+                            if !rel_str.is_empty() {
+                                target_paths.push(rel_str);
+                            }
+                        }
+
+                        let mut cloud_candidates: Vec<(u8, &'static str, &crate::models::CloudFile)> = item
+                            .files
+                            .iter()
+                            .filter(|f| {
+                                if target_fid == Some(f.id.trim()) {
+                                    return false;
+                                }
+                                if !target_filename.is_empty()
+                                    && f.short_name.eq_ignore_ascii_case(&target_filename)
+                                {
+                                    return false;
+                                }
+                                f.size <= checksum::MAX_SIDECAR_BYTES
+                            })
+                            .filter_map(|f| {
+                                let algo = checksum::sidecar_algorithm_for_filename(&f.short_name)
+                                    .or_else(|| checksum::sidecar_algorithm_for_filename(&f.name))?;
+                                Some((checksum::algo_priority(algo), algo, f))
+                            })
+                            .collect();
+                        cloud_candidates.sort_by(|a, b| {
+                            a.0.cmp(&b.0)
+                                .then_with(|| a.2.size.cmp(&b.2.size))
+                                .then_with(|| a.2.name.cmp(&b.2.name))
+                        });
+
+                        for (_, algo, sidecar_file) in cloud_candidates.into_iter().take(5) {
+                            let sidecar_label = concise_cloud_sidecar_label(sidecar_file, &item.name);
+                            match self
+                                .fetch_cloud_sidecar_text(&cs.account_id, &cs.item_id, cs.kind, sidecar_file)
+                                .await
+                            {
+                                Ok(manifest_text) => {
+                                    let entries = checksum::parse_checksum_manifest(&manifest_text, Some(algo));
+                                    let sidecar_dir = sidecar_file
+                                        .name
+                                        .rsplit_once(['/', '\\'])
+                                        .map(|(dir, _)| dir);
+                                    if let Some((matched_algo, matched_hash)) =
+                                        checksum::lookup_entry_in_manifest(
+                                            &entries,
+                                            sidecar_dir,
+                                            &target_paths,
+                                            &target_filename,
+                                        )
+                                    {
+                                        verify_algo = matched_algo;
+                                        expected_hash = Some(matched_hash.clone());
+                                        source_desc = Some(format!("cloud sidecar {sidecar_label}"));
+                                        if matched_algo == "md5" {
+                                            expected_md5 = Some(matched_hash.clone());
+                                            self.persist_expected_md5_during_verify(
+                                                id,
+                                                &matched_hash,
+                                                prev_status.as_deref(),
+                                            )
+                                            .await;
+                                            self.emit_snapshot().await;
+                                        }
+                                        self.record_event(
+                                            id,
+                                            "INFO",
+                                            format!(
+                                                "Fetched expected {} from cloud sidecar {}: {}",
+                                                matched_algo.to_ascii_uppercase(),
+                                                sidecar_label,
+                                                matched_hash
+                                            ),
+                                        );
+                                        break;
+                                    }
+                                }
+                                Err(e) => {
+                                    self.record_event(
+                                        id,
+                                        "WARN",
+                                        format!("Could not fetch cloud sidecar {sidecar_label}: {e}"),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Compute streaming checksum of local file and compare against resolved expected hash
+        let expected_clone = expected_hash.clone();
+        let path_clone = file_path.clone();
+        let algo_for_hash = verify_algo;
+        let join_res = tokio::task::spawn_blocking(move || {
+            crate::extract::compute_file_checksum(&path_clone, algo_for_hash, expected_clone.as_deref())
+        })
+        .await;
+
+        let hash_res = match join_res {
+            Ok(r) => r,
+            Err(e) => Err(DebridError::Other(format!(
+                "Integrity verification task panicked: {e}"
+            ))),
+        };
+
+        let algo_upper = verify_algo.to_ascii_uppercase();
+        let origin_label = source_desc.as_deref().unwrap_or("expected checksum");
+
+        match hash_res {
+            Ok(res) => {
+                let (status_str, err_msg, log_level, log_msg) = match res.expected_match {
+                    Some(true) => (
+                        "verified".to_string(),
+                        None,
+                        "INFO",
+                        format!("Integrity verified: {algo_upper} {} matches {origin_label}", res.digest),
+                    ),
+                    Some(false) => {
+                        let exp = expected_hash.as_deref().unwrap_or("");
+                        let detail = format!("{algo_upper} mismatch (expected {exp}, got {})", res.digest);
+                        (
+                            "mismatch".to_string(),
+                            Some(detail.clone()),
+                            "ERROR",
+                            format!("Integrity check FAILED ({origin_label}) — {detail}"),
+                        )
+                    }
+                    None => (
+                        "computed".to_string(),
+                        None,
+                        "INFO",
+                        format!("Computed {algo_upper} {} (no provider or sidecar checksum found)", res.digest),
+                    ),
+                };
+                {
+                    let mut tasks = self.inner.tasks.write().await;
+                    if let Some(t) = tasks.get_mut(id) {
+                        if let Some(ref md5_val) = expected_md5 {
+                            t.expected_md5 = Some(md5_val.clone());
+                            if let Some(ref mut src) = t.cloud_source {
+                                src.expected_md5 = Some(md5_val.clone());
+                            }
+                        }
+                        t.integrity_status = Some(status_str);
+                        t.integrity_digest = Some(res.digest.clone());
+                        t.integrity_error = err_msg;
+                        let _ = self.inner.storage.upsert_download(t);
+                    }
+                }
+                self.record_event(id, log_level, log_msg);
+                self.emit_snapshot().await;
+                Ok(res)
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                {
+                    let mut tasks = self.inner.tasks.write().await;
+                    if let Some(t) = tasks.get_mut(id) {
+                        t.integrity_status = Some("error".to_string());
+                        t.integrity_error = Some(msg.clone());
+                        let _ = self.inner.storage.upsert_download(t);
+                    }
+                }
+                self.record_event(id, "ERROR", format!("Integrity check error: {msg}"));
+                self.emit_snapshot().await;
+                Err(msg)
+            }
+        }
     }
 
     pub async fn set_subtitle_summary(&self, id: &str, summary: String) {
@@ -1349,14 +2199,23 @@ impl DownloadManager {
     }
 
     async fn start_task(&self, id: String) {
+        let max_concurrent = self
+            .inner
+            .settings
+            .read()
+            .await
+            .max_concurrent_downloads
+            .clamp(1, 10);
         let run_id = self.inner.next_run_id.fetch_add(1, Ordering::SeqCst);
         let (stop_tx, stop_rx) = watch::channel(StopSignal::Running);
         let (done_tx, done_rx) = watch::channel(false);
 
-        // Register ActiveControl BEFORE spawning the worker so fast completion can NEVER race insert!
+        // Register ActiveControl BEFORE spawning the worker so fast completion, concurrent
+        // `resume()`, or concurrent `schedule_queued()` can NEVER double-start or exceed
+        // `max_concurrent`! Canonical lock order: `controls` before `tasks`.
         {
             let mut controls = self.inner.controls.lock().await;
-            if controls.contains_key(&id) {
+            if controls.contains_key(&id) || controls.len() >= max_concurrent {
                 return;
             }
             {
@@ -1509,6 +2368,15 @@ impl DownloadManager {
         }
 
         // =========================================================================
+        // STEP 0.5: RESUMABLE HLS (.m3u8) STREAM DOWNLOADER + LOSSLESS MP4 REMUX
+        // =========================================================================
+        if hls::is_hls_url(&task.url) {
+            return self
+                .execute_hls_download(task_id, &mut task, &part_path, &final_path, stop_rx)
+                .await;
+        }
+
+        // =========================================================================
         // STEP 1: MDM-STYLE RESUME CHECK FIRST (NEVER truncate existing `.debridpart`!)
         // =========================================================================
         let existing_state = ResumeState::load(&meta_path)
@@ -1557,11 +2425,13 @@ impl DownloadManager {
                             converted_sparse = true;
                             for seg in &saved.segments {
                                 if seg.cursor < seg.end {
-                                    // Align hole start up to 64 KiB boundary (NTFS sparse cluster granularity)
-                                    // so we NEVER touch any cluster holding downloaded bytes!
+                                    // Align BOTH hole boundaries strictly inside the unwritten region
+                                    // to 64 KiB NTFS sparse compression units so we NEVER touch any
+                                    // cluster holding downloaded bytes in this or an adjacent segment!
                                     let aligned_start = (seg.cursor + 65_535) & !65_535;
-                                    if aligned_start < seg.end {
-                                        sparse::punch_hole(&file, aligned_start, seg.end);
+                                    let aligned_end = seg.end & !65_535;
+                                    if aligned_start < aligned_end {
+                                        sparse::punch_hole(&file, aligned_start, aligned_end);
                                     }
                                 }
                             }
@@ -1585,6 +2455,10 @@ impl DownloadManager {
                         planner.spread(desired_conns);
                     }
 
+                    if *stop_rx.borrow() != StopSignal::Running {
+                        return Ok(());
+                    }
+
                     task.total_bytes = saved.size;
                     task.downloaded_bytes = planner.downloaded();
                     task.supports_range = true;
@@ -1602,9 +2476,32 @@ impl DownloadManager {
                     task.error = None;
                     {
                         let mut map = self.inner.tasks.write().await;
-                        map.insert(task_id.to_string(), task.clone());
+                        if *stop_rx.borrow() != StopSignal::Running {
+                            return Ok(());
+                        }
+                        if let Some(t) = map.get_mut(task_id) {
+                            if !matches!(
+                                t.status,
+                                DownloadStatus::Starting
+                                    | DownloadStatus::Downloading
+                                    | DownloadStatus::Queued
+                            ) {
+                                return Ok(());
+                            }
+                            t.total_bytes = task.total_bytes;
+                            t.downloaded_bytes = task.downloaded_bytes;
+                            t.supports_range = task.supports_range;
+                            t.is_sparse = task.is_sparse;
+                            t.waiting_for_network = false;
+                            t.remote_host = task.remote_host.clone();
+                            t.segments = task.segments.clone();
+                            t.status = DownloadStatus::Downloading;
+                            t.error = None;
+                            let _ = self.inner.storage.upsert_download(t);
+                        } else {
+                            return Ok(());
+                        }
                     }
-                    self.inner.storage.upsert_download(&task)?;
                     self.record_event(
                         task_id,
                         "INFO",
@@ -1661,8 +2558,21 @@ impl DownloadManager {
         if task.downloaded_bytes == 0 && task.segments.is_empty() {
             if let Some(remote_name) = probe.filename.clone() {
                 let clean = sanitize_filename(&remote_name);
-                if !clean.is_empty() && task.name.starts_with("download") {
-                    let new_path = unique_file_path(Path::new(&task.save_dir), &clean);
+                let lower_name = task.name.to_ascii_lowercase();
+                let generic_name = lower_name.starts_with("download")
+                    || !task.name.contains('.')
+                    || lower_name.ends_with(".php")
+                    || lower_name.ends_with(".asp")
+                    || lower_name.ends_with(".aspx")
+                    || lower_name.ends_with(".cgi")
+                    || lower_name == "uc"
+                    || lower_name == "get";
+                if !clean.is_empty() && generic_name {
+                    let target_parent = final_path
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or_else(|| Path::new(&task.save_dir));
+                    let new_path = unique_file_path(target_parent, &clean);
                     task.name = new_path
                         .file_name()
                         .and_then(|n| n.to_str())
@@ -1854,9 +2764,34 @@ impl DownloadManager {
             task.status = DownloadStatus::Downloading;
             {
                 let mut map = self.inner.tasks.write().await;
-                map.insert(task_id.to_string(), task.clone());
+                if *stop_rx.borrow() != StopSignal::Running {
+                    return Ok(());
+                }
+                if let Some(t) = map.get_mut(task_id) {
+                    if !matches!(
+                        t.status,
+                        DownloadStatus::Starting
+                            | DownloadStatus::Downloading
+                            | DownloadStatus::Queued
+                    ) {
+                        return Ok(());
+                    }
+                    t.name = task.name.clone();
+                    t.file_path = task.file_path.clone();
+                    t.total_bytes = task.total_bytes;
+                    t.downloaded_bytes = task.downloaded_bytes;
+                    t.supports_range = task.supports_range;
+                    t.is_sparse = task.is_sparse;
+                    t.waiting_for_network = false;
+                    t.remote_host = task.remote_host.clone();
+                    t.segments = task.segments.clone();
+                    t.status = DownloadStatus::Downloading;
+                    t.error = None;
+                    let _ = self.inner.storage.upsert_download(t);
+                } else {
+                    return Ok(());
+                }
             }
-            self.inner.storage.upsert_download(&task)?;
             self.emit_snapshot().await;
 
             let completed = self
@@ -1901,9 +2836,33 @@ impl DownloadManager {
         task.status = DownloadStatus::Downloading;
         {
             let mut map = self.inner.tasks.write().await;
-            map.insert(task_id.to_string(), task.clone());
+            if *stop_rx.borrow() != StopSignal::Running {
+                return Ok(());
+            }
+            if let Some(t) = map.get_mut(task_id) {
+                if !matches!(
+                    t.status,
+                    DownloadStatus::Starting
+                        | DownloadStatus::Downloading
+                        | DownloadStatus::Queued
+                ) {
+                    return Ok(());
+                }
+                t.name = task.name.clone();
+                t.file_path = task.file_path.clone();
+                t.total_bytes = task.total_bytes;
+                t.downloaded_bytes = task.downloaded_bytes;
+                t.supports_range = task.supports_range;
+                t.waiting_for_network = false;
+                t.remote_host = task.remote_host.clone();
+                t.segments = task.segments.clone();
+                t.status = DownloadStatus::Downloading;
+                t.error = None;
+                let _ = self.inner.storage.upsert_download(t);
+            } else {
+                return Ok(());
+            }
         }
-        self.inner.storage.upsert_download(&task)?;
         self.emit_snapshot().await;
 
         let completed = self
@@ -2024,6 +2983,7 @@ impl DownloadManager {
         let mut final_path_for_post: Option<PathBuf> = None;
         let mut task_save_dir = String::new();
         let mut subs_override: Option<bool> = None;
+        let mut expected_md5_for_verify: Option<String> = None;
         {
             let mut tasks = self.inner.tasks.write().await;
             if let Some(t) = tasks.get_mut(task_id) {
@@ -2046,10 +3006,23 @@ impl DownloadManager {
                 t.eta_seconds = Some(0);
                 t.completed_at = Some(Utc::now().to_rfc3339());
                 t.error = None;
+                t.integrity_status = None;
+                t.integrity_digest = None;
+                t.integrity_error = None;
                 let _ = self.inner.storage.upsert_download(t);
                 final_path_for_post = Some(PathBuf::from(&t.file_path));
                 task_save_dir = t.save_dir.clone();
                 subs_override = t.auto_subtitles_override;
+                expected_md5_for_verify = t
+                    .expected_md5
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        t.cloud_source
+                            .as_ref()
+                            .and_then(|cs| cs.expected_md5.clone())
+                            .filter(|s| !s.trim().is_empty())
+                    });
                 completed_evt = Some(DownloadCompletedEvent {
                     id: t.id.clone(),
                     name: t.name.clone(),
@@ -2175,6 +3148,15 @@ impl DownloadManager {
                         Ok(msg) => mgr.record_event(&tid, "INFO", msg),
                         Err(e) => mgr.record_event(&tid, "WARN", format!("Media rescan failed: {e}")),
                     }
+                });
+            }
+
+            // Optional post-download MD5 integrity verification when provider supplied a checksum
+            if settings_snapshot.auto_verify_integrity && expected_md5_for_verify.is_some() {
+                let mgr = self.clone();
+                let tid = task_id.to_string();
+                tokio::spawn(async move {
+                    let _ = mgr.verify_download_integrity(&tid).await;
                 });
             }
 
@@ -2344,9 +3326,29 @@ impl DownloadManager {
         task.error = None;
         {
             let mut map = self.inner.tasks.write().await;
-            map.insert(task_id.to_string(), task.clone());
+            if *stop_rx.borrow() != StopSignal::Running {
+                return Ok(());
+            }
+            if let Some(t) = map.get_mut(task_id) {
+                if !matches!(
+                    t.status,
+                    DownloadStatus::Starting
+                        | DownloadStatus::Downloading
+                        | DownloadStatus::Queued
+                ) {
+                    return Ok(());
+                }
+                t.total_bytes = task.total_bytes;
+                t.downloaded_bytes = task.downloaded_bytes;
+                t.supports_range = true;
+                t.waiting_for_network = false;
+                t.status = DownloadStatus::Downloading;
+                t.error = None;
+                let _ = self.inner.storage.upsert_download(t);
+            } else {
+                return Ok(());
+            }
         }
-        self.inner.storage.upsert_download(task)?;
         self.record_event(
             task_id,
             "INFO",
@@ -2389,6 +3391,7 @@ impl DownloadManager {
                 kind: cloud_src.kind,
                 zip: false,
                 selected_file_ids: None,
+                expected_md5: None,
             };
 
             // Check if this member already has a valid crash-safe `.debridmeta.json` + `.debridpart`
@@ -2430,7 +3433,7 @@ impl DownloadManager {
                         break;
                     }
                     let probe = self
-                        .probe_url(&fresh_url, &stop_rx)
+                        .probe_url(&fresh_url, None, &stop_rx)
                         .await
                         .map_err(ProbeError::into_debrid)?;
                     if *stop_rx.borrow() != StopSignal::Running {
@@ -2694,6 +3697,564 @@ impl DownloadManager {
         Ok(())
     }
 
+    async fn execute_hls_download(
+        &self,
+        task_id: &str,
+        task: &mut DownloadTask,
+        part_path: &Path,
+        final_path: &Path,
+        mut stop_rx: watch::Receiver<StopSignal>,
+    ) -> Result<()> {
+        let stage_dir = hls::hls_stage_dir(&task.file_path);
+        std::fs::create_dir_all(&stage_dir)?;
+
+        let fetch_text = |url: String, headers: Option<HashMap<String, String>>| {
+            let client = self.inner.client.clone();
+            async move {
+                let req = apply_custom_headers(
+                    client.get(&url).header(ACCEPT_ENCODING, "identity"),
+                    headers.as_ref(),
+                );
+                let resp = req.send().await?.error_for_status()?;
+                let final_url = resp.url().to_string();
+                let text = resp.text().await?;
+                Ok::<(String, String), DebridError>((final_url, text))
+            }
+        };
+
+        let (resolved_url, first_text) = tokio::select! {
+            _ = stop_rx.changed() => return Ok(()),
+            r = fetch_text(task.url.clone(), task.request_headers.clone()) => r?,
+        };
+
+        let Some(parsed) = hls::parse_m3u8(&resolved_url, &first_text) else {
+            return Err(DebridError::Other(
+                "Stream URL did not return a valid HLS (.m3u8) playlist".into(),
+            ));
+        };
+
+        let (media_url, init_url, segments, encrypted, has_separate_audio, total_duration) =
+            match parsed {
+                hls::ParsedM3u8::Master {
+                    variants,
+                    has_separate_audio,
+                } => {
+                    if has_separate_audio {
+                        (resolved_url.clone(), None, Vec::new(), false, true, 0.0)
+                    } else if let Some(best) = variants.first() {
+                        let (m_url, m_text) = tokio::select! {
+                            _ = stop_rx.changed() => return Ok(()),
+                            r = fetch_text(best.url.clone(), task.request_headers.clone()) => r?,
+                        };
+                        match hls::parse_m3u8(&m_url, &m_text) {
+                            Some(hls::ParsedM3u8::Media {
+                                init_url,
+                                segments,
+                                encrypted,
+                                total_duration_secs,
+                            }) => (m_url, init_url, segments, encrypted, false, total_duration_secs),
+                            _ => {
+                                return Err(DebridError::Other(
+                                    "Master HLS playlist did not resolve to a valid media stream"
+                                        .into(),
+                                ))
+                            }
+                        }
+                    } else {
+                        return Err(DebridError::Other(
+                            "HLS master playlist contained no playable video variants".into(),
+                        ));
+                    }
+                }
+                hls::ParsedM3u8::Media {
+                    init_url,
+                    segments,
+                    encrypted,
+                    total_duration_secs,
+                } => (
+                    resolved_url.clone(),
+                    init_url,
+                    segments,
+                    encrypted,
+                    false,
+                    total_duration_secs,
+                ),
+            };
+
+        // If stream has split audio tracks or AES-128 encryption, stream cleanly via bundled FFmpeg
+        if has_separate_audio || encrypted {
+            let Some(ffmpeg) = crate::subtitles::sync::find_ffmpeg_binary() else {
+                return Err(DebridError::Other(
+                    "FFmpeg is required to download encrypted or split-audio HLS streams".into(),
+                ));
+            };
+            self.record_event(
+                task_id,
+                "INFO",
+                "Downloading multi-track/encrypted HLS stream via FFmpeg (-c copy)",
+            );
+            return self
+                .execute_hls_via_ffmpeg(
+                    task_id,
+                    task,
+                    &ffmpeg,
+                    &media_url,
+                    part_path,
+                    final_path,
+                    &stage_dir,
+                    total_duration,
+                    stop_rx,
+                )
+                .await;
+        }
+
+        if segments.is_empty() {
+            return Err(DebridError::Other(
+                "HLS media playlist contained zero downloadable segments".into(),
+            ));
+        }
+
+        let total_segs = segments.len();
+        task.status = DownloadStatus::Downloading;
+        task.supports_range = true; // Resumable at segment boundary!
+        task.error = None;
+        task.waiting_for_network = false;
+        task.remote_host = crate::diagnostics::url_host_only(&media_url);
+        {
+            let mut map = self.inner.tasks.write().await;
+            if *stop_rx.borrow() != StopSignal::Running {
+                return Ok(());
+            }
+            if let Some(t) = map.get_mut(task_id) {
+                if !matches!(
+                    t.status,
+                    DownloadStatus::Starting
+                        | DownloadStatus::Downloading
+                        | DownloadStatus::Queued
+                ) {
+                    return Ok(());
+                }
+                t.status = DownloadStatus::Downloading;
+                t.supports_range = true;
+                t.error = None;
+                t.waiting_for_network = false;
+                t.remote_host = task.remote_host.clone();
+                let _ = self.inner.storage.upsert_download(t);
+            } else {
+                return Ok(());
+            }
+        }
+        self.record_event(
+            task_id,
+            "INFO",
+            format!("HLS stream resolved: {total_segs} segments ({:.0}s)", total_duration),
+        );
+        self.emit_snapshot().await;
+
+        // 1. Download optional fMP4 init segment first
+        if let Some(ref init_u) = init_url {
+            let init_path = stage_dir.join("init.bin");
+            if !init_path.exists() {
+                let req = apply_custom_headers(
+                    self.inner.client.get(init_u).header(ACCEPT_ENCODING, "identity"),
+                    task.request_headers.as_ref(),
+                );
+                let resp = tokio::select! {
+                    _ = stop_rx.changed() => return Ok(()),
+                    r = req.send() => r?.error_for_status()?,
+                };
+                let bytes = tokio::select! {
+                    _ = stop_rx.changed() => return Ok(()),
+                    b = resp.bytes() => b?,
+                };
+                std::fs::write(&init_path, &bytes)?;
+            }
+        }
+
+        // 2. Download all media segments concurrently (resuming any already-staged segments!)
+        let concurrency = task.connections.clamp(1, 8);
+        let sem = Arc::new(tokio::sync::Semaphore::new(concurrency));
+        let done_segs = Arc::new(AtomicU64::new(0));
+        let done_bytes = Arc::new(AtomicU64::new(0));
+        let headers_arc = Arc::new(task.request_headers.clone());
+
+        // Count pre-existing segments on resume
+        for idx in 0..total_segs {
+            let sp = stage_dir.join(format!("seg_{idx:06}.bin"));
+            if let Ok(meta) = std::fs::metadata(&sp) {
+                if meta.len() > 0 {
+                    done_segs.fetch_add(1, Ordering::Relaxed);
+                    done_bytes.fetch_add(meta.len(), Ordering::Relaxed);
+                }
+            }
+        }
+
+        let (rep_stop_tx, mut rep_stop_rx) = watch::channel(false);
+        let rep_mgr = self.clone();
+        let rep_tid = task_id.to_string();
+        let rep_segs = done_segs.clone();
+        let rep_bytes = done_bytes.clone();
+        let reporter = tokio::spawn(async move {
+            let mut last_tick = Instant::now();
+            let mut last_b = rep_bytes.load(Ordering::Relaxed);
+            let mut smooth_speed = 0.0f64;
+            loop {
+                tokio::select! {
+                    _ = rep_stop_rx.changed() => break,
+                    _ = tokio::time::sleep(Duration::from_millis(PROGRESS_REPORT_INTERVAL_MS)) => {}
+                }
+                let cur_b = rep_bytes.load(Ordering::Relaxed);
+                let cur_s = rep_segs.load(Ordering::Relaxed) as usize;
+                let elapsed = last_tick.elapsed().as_secs_f64().max(0.05);
+                let delta = cur_b.saturating_sub(last_b);
+                let inst = delta as f64 / elapsed;
+                smooth_speed = if smooth_speed == 0.0 {
+                    inst
+                } else {
+                    smooth_speed * 0.65 + inst * 0.35
+                };
+                last_tick = Instant::now();
+                last_b = cur_b;
+                let speed_u64 = smooth_speed as u64;
+                let est_total = if cur_s > 0 {
+                    ((cur_b as f64 / cur_s as f64) * total_segs as f64) as u64
+                } else {
+                    cur_b
+                }
+                .max(cur_b);
+                let rem = est_total.saturating_sub(cur_b);
+                let eta = if speed_u64 > 0 && rem > 0 {
+                    Some(rem / speed_u64)
+                } else {
+                    None
+                };
+                {
+                    let mut map = rep_mgr.inner.tasks.write().await;
+                    if let Some(t) = map.get_mut(&rep_tid) {
+                        if t.status == DownloadStatus::Downloading {
+                            t.downloaded_bytes = cur_b;
+                            t.total_bytes = est_total;
+                            t.speed_bytes_per_sec = speed_u64;
+                            t.eta_seconds = eta;
+                            t.segments = vec![SegmentProgress {
+                                index: 0,
+                                start: 0,
+                                end: est_total.saturating_sub(1),
+                                downloaded: cur_b,
+                                done: cur_s >= total_segs,
+                            }];
+                        }
+                    }
+                }
+                rep_mgr.emit_snapshot().await;
+            }
+        });
+
+        let (abort_tx, abort_rx) = watch::channel(false);
+        let mut handles = Vec::with_capacity(total_segs);
+        for (idx, seg_url) in segments.into_iter().enumerate() {
+            let sp = stage_dir.join(format!("seg_{idx:06}.bin"));
+            if std::fs::metadata(&sp).map(|m| m.len() > 0).unwrap_or(false) {
+                continue;
+            }
+            let sem = sem.clone();
+            let mgr = self.clone();
+            let client = self.inner.client.clone();
+            let hdrs = headers_arc.clone();
+            let done_segs = done_segs.clone();
+            let done_bytes = done_bytes.clone();
+            let mut s_rx = stop_rx.clone();
+            let mut a_rx = abort_rx.clone();
+            let a_tx = abort_tx.clone();
+
+            handles.push(tokio::spawn(async move {
+                let _permit = tokio::select! {
+                    _ = s_rx.changed() => return Ok(()),
+                    _ = a_rx.changed() => return Ok(()),
+                    p = sem.acquire_owned() => match p {
+                        Ok(p) => p,
+                        Err(_) => return Ok(()),
+                    },
+                };
+                if *s_rx.borrow() != StopSignal::Running || *a_rx.borrow() {
+                    return Ok(());
+                }
+
+                let mut last_err = None;
+                for attempt in 0..4usize {
+                    if *s_rx.borrow() != StopSignal::Running || *a_rx.borrow() {
+                        return Ok(());
+                    }
+                    let req = apply_custom_headers(
+                        client.get(&seg_url).header(ACCEPT_ENCODING, "identity"),
+                        hdrs.as_ref().as_ref(),
+                    );
+                    let resp_res = tokio::select! {
+                        _ = s_rx.changed() => return Ok(()),
+                        _ = a_rx.changed() => return Ok(()),
+                        _ = tokio::time::sleep(Duration::from_secs(WORKER_HEADER_TIMEOUT_SECS)) => {
+                            last_err = Some(DebridError::Other(format!("HLS segment {idx} timed out")));
+                            continue;
+                        }
+                        r = req.send() => r,
+                    };
+                    match resp_res {
+                        Ok(resp) if resp.status().is_success() => {
+                            let bytes_res = tokio::select! {
+                                _ = s_rx.changed() => return Ok(()),
+                                _ = a_rx.changed() => return Ok(()),
+                                b = resp.bytes() => b,
+                            };
+                            match bytes_res {
+                                Ok(bytes) => {
+                                    let tmp_p = sp.with_extension("tmp");
+                                    std::fs::write(&tmp_p, &bytes)?;
+                                    retry_rename(&tmp_p, &sp)?;
+                                    let len = bytes.len() as u64;
+                                    done_bytes.fetch_add(len, Ordering::Relaxed);
+                                    done_segs.fetch_add(1, Ordering::Relaxed);
+                                    mgr.throttle_if_needed(len, &mut s_rx, Some(&mut a_rx)).await;
+                                    return Ok(());
+                                }
+                                Err(e) => last_err = Some(DebridError::Http(e)),
+                            }
+                        }
+                        Ok(resp) => {
+                            last_err = Some(DebridError::Other(format!(
+                                "HLS segment {idx} HTTP {}",
+                                resp.status()
+                            )));
+                        }
+                        Err(e) => last_err = Some(DebridError::Http(e)),
+                    }
+                    if attempt < 3 {
+                        tokio::time::sleep(Duration::from_millis(400 * (attempt as u64 + 1))).await;
+                    }
+                }
+                let _ = a_tx.send(true);
+                Err(last_err.unwrap_or_else(|| DebridError::Other("HLS segment failed".into())))
+            }));
+        }
+
+        let mut first_err: Option<DebridError> = None;
+        for h in handles {
+            match h.await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(DebridError::Other(format!("HLS worker panicked: {e}")));
+                    }
+                }
+            }
+        }
+
+        let _ = rep_stop_tx.send(true);
+        let _ = reporter.await;
+
+        if *stop_rx.borrow() != StopSignal::Running {
+            let cur_b = done_bytes.load(Ordering::Relaxed);
+            let mut map = self.inner.tasks.write().await;
+            if let Some(t) = map.get_mut(task_id) {
+                t.downloaded_bytes = cur_b;
+                t.speed_bytes_per_sec = 0;
+                t.eta_seconds = None;
+                let _ = self.inner.storage.upsert_download(t);
+            }
+            return Ok(());
+        }
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+
+        // 3. Concatenate staged segments & lossless remux into .mp4
+        let raw_concat = stage_dir.join("concat.bin");
+        let stage_clone = stage_dir.clone();
+        let raw_clone = raw_concat.clone();
+        let part_clone = part_path.to_path_buf();
+        let has_init = init_url.is_some();
+
+        let final_size = tokio::task::spawn_blocking(move || -> Result<u64> {
+            {
+                let mut out = BufWriter::new(File::create(&raw_clone)?);
+                if has_init {
+                    let init_p = stage_clone.join("init.bin");
+                    if init_p.exists() {
+                        let mut f = File::open(&init_p)?;
+                        std::io::copy(&mut f, &mut out)?;
+                    }
+                }
+                for idx in 0..total_segs {
+                    let sp = stage_clone.join(format!("seg_{idx:06}.bin"));
+                    let mut f = File::open(&sp)?;
+                    std::io::copy(&mut f, &mut out)?;
+                }
+                out.flush()?;
+            }
+            let remuxed = crate::subtitles::sync::find_ffmpeg_binary()
+                .map(|ff| hls::remux_stream_to_mp4(&ff, &raw_clone, &part_clone))
+                .unwrap_or(false);
+            if !remuxed {
+                retry_rename(&raw_clone, &part_clone)?;
+            }
+            Ok(std::fs::metadata(&part_clone)?.len())
+        })
+        .await
+        .map_err(|e| DebridError::Other(format!("HLS assembly panicked: {e}")))??;
+
+        retry_rename(part_path, final_path)?;
+        remove_dir_with_retry(&stage_dir).await;
+        self.mark_completed(task_id, final_size).await;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_hls_via_ffmpeg(
+        &self,
+        task_id: &str,
+        task: &mut DownloadTask,
+        ffmpeg: &Path,
+        stream_url: &str,
+        part_path: &Path,
+        final_path: &Path,
+        stage_dir: &Path,
+        total_duration_secs: f64,
+        mut stop_rx: watch::Receiver<StopSignal>,
+    ) -> Result<()> {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        task.status = DownloadStatus::Downloading;
+        task.supports_range = false;
+        task.error = None;
+        task.waiting_for_network = false;
+        {
+            let mut map = self.inner.tasks.write().await;
+            if *stop_rx.borrow() != StopSignal::Running {
+                return Ok(());
+            }
+            if let Some(t) = map.get_mut(task_id) {
+                if !matches!(
+                    t.status,
+                    DownloadStatus::Starting
+                        | DownloadStatus::Downloading
+                        | DownloadStatus::Queued
+                ) {
+                    return Ok(());
+                }
+                t.status = DownloadStatus::Downloading;
+                t.supports_range = false;
+                t.error = None;
+                t.waiting_for_network = false;
+                let _ = self.inner.storage.upsert_download(t);
+            } else {
+                return Ok(());
+            }
+        }
+        self.emit_snapshot().await;
+
+        let mut cmd = tokio::process::Command::new(ffmpeg);
+        cmd.args(["-v", "error", "-y", "-protocol_whitelist", "file,http,https,tcp,tls,crypto"]);
+        if let Some(hdr_str) = hls::format_ffmpeg_headers(task.request_headers.as_ref()) {
+            cmd.args(["-headers", &hdr_str]);
+        }
+        cmd.args(["-i", stream_url, "-c", "copy", "-movflags", "+faststart", "-f", "mp4", "-progress", "pipe:1"])
+            .arg(part_path)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            cmd.creation_flags(0x0800_0000);
+        }
+
+        let mut child = cmd.spawn().map_err(DebridError::Io)?;
+        let stdout = child.stdout.take();
+        let mut reader = stdout.map(|s| BufReader::new(s).lines());
+        let mut last_tick = Instant::now();
+        let mut last_bytes = 0u64;
+        let mut cur_bytes = 0u64;
+
+        loop {
+            if let Some(ref mut lines) = reader {
+                let next_line = tokio::select! {
+                    _ = stop_rx.changed() => {
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                        return Ok(());
+                    }
+                    l = lines.next_line() => l,
+                };
+                match next_line {
+                    Ok(Some(line)) => {
+                        if let Some(val) = line.strip_prefix("total_size=") {
+                            if let Ok(b) = val.trim().parse::<u64>() {
+                                cur_bytes = b;
+                            }
+                        } else if let Some(val) = line.strip_prefix("out_time_us=") {
+                            if let Ok(us) = val.trim().parse::<f64>() {
+                                if last_tick.elapsed() >= Duration::from_millis(PROGRESS_REPORT_INTERVAL_MS) {
+                                    let secs = us / 1_000_000.0;
+                                    let elapsed = last_tick.elapsed().as_secs_f64().max(0.1);
+                                    let speed = ((cur_bytes.saturating_sub(last_bytes)) as f64 / elapsed) as u64;
+                                    last_tick = Instant::now();
+                                    last_bytes = cur_bytes;
+                                    let est_total = if total_duration_secs > 1.0 && secs > 0.5 {
+                                        ((cur_bytes as f64 / secs) * total_duration_secs) as u64
+                                    } else {
+                                        cur_bytes
+                                    }
+                                    .max(cur_bytes);
+                                    {
+                                        let mut map = self.inner.tasks.write().await;
+                                        if let Some(t) = map.get_mut(task_id) {
+                                            if t.status == DownloadStatus::Downloading {
+                                                t.downloaded_bytes = cur_bytes;
+                                                t.total_bytes = est_total;
+                                                t.speed_bytes_per_sec = speed;
+                                            }
+                                        }
+                                    }
+                                    self.emit_snapshot().await;
+                                }
+                            }
+                        }
+                    }
+                    Ok(None) | Err(_) => break,
+                }
+            } else {
+                break;
+            }
+        }
+
+        let status = tokio::select! {
+            _ = stop_rx.changed() => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Ok(());
+            }
+            st = child.wait() => st.map_err(DebridError::Io)?,
+        };
+
+        if !status.success() {
+            return Err(DebridError::Other(
+                "FFmpeg could not download this HLS stream (it may be DRM-protected or expired)"
+                    .into(),
+            ));
+        }
+
+        let final_size = std::fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
+        if final_size == 0 {
+            return Err(DebridError::Other("Downloaded HLS video was empty".into()));
+        }
+        retry_rename(part_path, final_path)?;
+        remove_dir_with_retry(stage_dir).await;
+        self.mark_completed(task_id, final_size).await;
+        Ok(())
+    }
+
     async fn stream_zip_member_direct(
         &self,
         task_id: &str,
@@ -2914,6 +4475,7 @@ impl DownloadManager {
         //      periodic `FlushFileBuffers` if a flush exceeds 1s (Pause/Stop/Exit/Complete STILL
         //      always run a guaranteed final `sync_data()` + `.debridmeta.json` + SQLite save!).
         let mut ckpt_stop_rx = rep_stop_tx.subscribe();
+        let run_stopping = Arc::new(AtomicBool::new(false));
         let checkpoint_handle = {
             let mgr = self.clone();
             let tid = task_id.to_string();
@@ -2922,6 +4484,8 @@ impl DownloadManager {
             let saved_state = saved_state.clone();
             let target_url = target_url.clone();
             let meta_path = meta_path.to_path_buf();
+            let mut ckpt_task_stop_rx = stop_rx.clone();
+            let run_stopping = run_stopping.clone();
 
             tokio::spawn(async move {
                 let mut last_persisted_bytes = planner.lock().unwrap().downloaded();
@@ -2934,10 +4498,19 @@ impl DownloadManager {
                                 break;
                             }
                         }
+                        _ = ckpt_task_stop_rx.changed() => {
+                            if *ckpt_task_stop_rx.borrow() != StopSignal::Running {
+                                run_stopping.store(true, Ordering::Release);
+                                break;
+                            }
+                        }
                         _ = tokio::time::sleep(Duration::from_secs(interval_secs)) => {}
                     }
 
-                    if *ckpt_stop_rx.borrow() {
+                    if *ckpt_stop_rx.borrow()
+                        || *ckpt_task_stop_rx.borrow() != StopSignal::Running
+                        || run_stopping.load(Ordering::Acquire)
+                    {
                         break;
                     }
 
@@ -2957,14 +4530,34 @@ impl DownloadManager {
                     };
                     let f_clone = file.clone();
                     let mp_clone = meta_path.clone();
+                    let stop_flag = run_stopping.clone();
+                    let stop_watch = ckpt_task_stop_rx.clone();
                     let flush_started = Instant::now();
-                    let save_res = tokio::task::spawn_blocking(move || {
-                        st_clone.save(&mp_clone, saved_segs, &f_clone).map(|()| st_clone)
+                    let save_res = tokio::task::spawn_blocking(move || -> std::io::Result<Option<ResumeState>> {
+                        f_clone.sync_data()?;
+                        // If pause/cancel/completion began while `FlushFileBuffers` was running,
+                        // skip writing the stale pre-pause snapshot so the authoritative post-worker
+                        // final flush writes the exact up-to-date byte cursors instead!
+                        if stop_flag.load(Ordering::Acquire)
+                            || *stop_watch.borrow() != StopSignal::Running
+                        {
+                            return Ok(None);
+                        }
+                        st_clone.segments = saved_segs;
+                        st_clone.write_atomic(&mp_clone)?;
+                        Ok(Some(st_clone))
                     })
                     .await;
                     let flush_took = flush_started.elapsed();
 
-                    if let Ok(Ok(updated)) = save_res {
+                    if *ckpt_stop_rx.borrow()
+                        || *ckpt_task_stop_rx.borrow() != StopSignal::Running
+                        || run_stopping.load(Ordering::Acquire)
+                    {
+                        break;
+                    }
+
+                    if let Ok(Ok(Some(updated))) = save_res {
                         *saved_state.lock().await = updated;
                         last_persisted_bytes = cur_bytes;
                         mgr.record_event(
@@ -3002,10 +4595,12 @@ impl DownloadManager {
         // Spawn dynamic work-stealing workers — each opens its own OS handle on `part_path`
         // so Windows synchronous `FileObject->Lock` never serializes parallel segment writes!
         let mut workers = Vec::with_capacity(worker_count);
+        let request_headers = Arc::new(task.request_headers.clone());
         for wid in 0..worker_count {
             let mgr = self.clone();
             let tid = task_id.to_string();
             let cloud_source = task.cloud_source.clone();
+            let request_headers = request_headers.clone();
             let planner = planner.clone();
             let in_flight = in_flight_bytes.clone();
             let worker_file = OpenOptions::new()
@@ -3026,6 +4621,7 @@ impl DownloadManager {
                         wid as WorkerId,
                         &tid,
                         cloud_source.as_ref(),
+                        request_headers.as_ref().as_ref(),
                         total_bytes,
                         planner,
                         in_flight,
@@ -3061,6 +4657,7 @@ impl DownloadManager {
         }
 
         // Stop & await BOTH reporter and background checkpoint task BEFORE final authoritative flush (MDM `#106`)
+        run_stopping.store(true, Ordering::Release);
         let _ = rep_stop_tx.send(true);
         let _ = reporter_handle.await;
         let _ = checkpoint_handle.await;
@@ -3130,6 +4727,7 @@ impl DownloadManager {
         worker_id: WorkerId,
         task_id: &str,
         cloud_source: Option<&CloudDownloadSource>,
+        request_headers: Option<&HashMap<String, String>>,
         total_bytes: u64,
         planner: Arc<std::sync::Mutex<Planner>>,
         in_flight_bytes: Arc<AtomicU64>,
@@ -3184,13 +4782,15 @@ impl DownloadManager {
                 (target_url.read().await.clone(), g)
             };
 
-            let req_fut = self
-                .inner
-                .client
-                .get(&url_snapshot)
-                .header(RANGE, range_header)
-                .header(ACCEPT_ENCODING, "identity")
-                .send();
+            let req_fut = apply_custom_headers(
+                self.inner
+                    .client
+                    .get(&url_snapshot)
+                    .header(RANGE, range_header)
+                    .header(ACCEPT_ENCODING, "identity"),
+                request_headers,
+            )
+            .send();
 
             let mut header_timed_out = false;
             let resp_opt = tokio::select! {
@@ -3422,16 +5022,20 @@ impl DownloadManager {
 
             loop {
                 if *stop_rx.borrow() != StopSignal::Running || *abort_rx.borrow() {
-                    let _ = finish_pending(&mut pending_write).await;
-                    if let Some(h) = submit_batch(
-                        &mut write_buf,
-                        write_buf_start,
-                        &file,
-                        &planner,
-                        &in_flight_bytes,
-                        worker_id,
-                    ) {
-                        let _ = h.await;
+                    if finish_pending(&mut pending_write).await.is_ok() {
+                        if let Some(h) = submit_batch(
+                            &mut write_buf,
+                            write_buf_start,
+                            &file,
+                            &planner,
+                            &in_flight_bytes,
+                            worker_id,
+                        ) {
+                            let _ = h.await;
+                        }
+                    } else if !write_buf.is_empty() {
+                        in_flight_bytes.fetch_sub(write_buf.len() as u64, Ordering::Relaxed);
+                        write_buf.clear();
                     }
                     planner.lock().unwrap().release(worker_id);
                     return Ok(());
@@ -3439,17 +5043,25 @@ impl DownloadManager {
 
                 let next_chunk = tokio::select! {
                     _ = stop_rx.changed() => {
-                        let _ = finish_pending(&mut pending_write).await;
-                        if let Some(h) = submit_batch(&mut write_buf, write_buf_start, &file, &planner, &in_flight_bytes, worker_id) {
-                            let _ = h.await;
+                        if finish_pending(&mut pending_write).await.is_ok() {
+                            if let Some(h) = submit_batch(&mut write_buf, write_buf_start, &file, &planner, &in_flight_bytes, worker_id) {
+                                let _ = h.await;
+                            }
+                        } else if !write_buf.is_empty() {
+                            in_flight_bytes.fetch_sub(write_buf.len() as u64, Ordering::Relaxed);
+                            write_buf.clear();
                         }
                         planner.lock().unwrap().release(worker_id);
                         return Ok(());
                     }
                     _ = abort_rx.changed() => {
-                        let _ = finish_pending(&mut pending_write).await;
-                        if let Some(h) = submit_batch(&mut write_buf, write_buf_start, &file, &planner, &in_flight_bytes, worker_id) {
-                            let _ = h.await;
+                        if finish_pending(&mut pending_write).await.is_ok() {
+                            if let Some(h) = submit_batch(&mut write_buf, write_buf_start, &file, &planner, &in_flight_bytes, worker_id) {
+                                let _ = h.await;
+                            }
+                        } else if !write_buf.is_empty() {
+                            in_flight_bytes.fetch_sub(write_buf.len() as u64, Ordering::Relaxed);
+                            write_buf.clear();
                         }
                         planner.lock().unwrap().release(worker_id);
                         return Ok(());
@@ -3557,6 +5169,9 @@ impl DownloadManager {
                     received_any_new = true;
                     self.throttle_if_needed(granted, &mut stop_rx, Some(&mut abort_rx))
                         .await;
+                    if *stop_rx.borrow() != StopSignal::Running || *abort_rx.borrow() {
+                        break;
+                    }
 
                     let reached_batch = write_buf.len() >= WRITE_BATCH_BYTES;
                     let reached_time = last_write_flush.elapsed() >= Duration::from_millis(500);
@@ -3713,11 +5328,13 @@ impl DownloadManager {
         let mut active_url = final_url.to_string();
         let mut refreshed = false;
         let resp = loop {
-            let mut req = self
-                .inner
-                .client
-                .get(&active_url)
-                .header(ACCEPT_ENCODING, "identity");
+            let mut req = apply_custom_headers(
+                self.inner
+                    .client
+                    .get(&active_url)
+                    .header(ACCEPT_ENCODING, "identity"),
+                task.request_headers.as_ref(),
+            );
             if downloaded > 0 && task.supports_range {
                 req = req.header(RANGE, format!("bytes={downloaded}-"));
             }
@@ -3936,7 +5553,10 @@ impl DownloadManager {
         task: &mut DownloadTask,
         stop_rx: &watch::Receiver<StopSignal>,
     ) -> Result<ProbeInfo> {
-        match self.probe_url(&task.url, stop_rx).await {
+        match self
+            .probe_url(&task.url, task.request_headers.as_ref(), stop_rx)
+            .await
+        {
             Ok(info) => Ok(info),
             Err(ProbeError::LinkExpired(code)) => {
                 if let (Some(src), Some(refresher)) = (&task.cloud_source, &self.inner.link_refresher)
@@ -3947,7 +5567,7 @@ impl DownloadManager {
                             task.url = fresh;
                             let _ = self.inner.storage.upsert_download(task);
                             return self
-                                .probe_url(&task.url, stop_rx)
+                                .probe_url(&task.url, task.request_headers.as_ref(), stop_rx)
                                 .await
                                 .map_err(ProbeError::into_debrid);
                         }
@@ -3967,18 +5587,21 @@ impl DownloadManager {
     async fn probe_url(
         &self,
         url: &str,
+        request_headers: Option<&HashMap<String, String>>,
         stop_rx: &watch::Receiver<StopSignal>,
     ) -> std::result::Result<ProbeInfo, ProbeError> {
         let mut stop = stop_rx.clone();
 
         // 1. Primary probe: `GET Range: bytes=0-0` (1 round trip, works on TorBox, RD, AD, R2, S3, Bunny!)
-        let get_fut = self
-            .inner
-            .client
-            .get(url)
-            .header(RANGE, "bytes=0-0")
-            .header(ACCEPT_ENCODING, "identity")
-            .send();
+        let get_fut = apply_custom_headers(
+            self.inner
+                .client
+                .get(url)
+                .header(RANGE, "bytes=0-0")
+                .header(ACCEPT_ENCODING, "identity"),
+            request_headers,
+        )
+        .send();
 
         let resp_res = tokio::select! {
             _ = stop.changed() => return Err(ProbeError::Cancelled),
@@ -4019,7 +5642,10 @@ impl DownloadManager {
 
                 let total_bytes = match total_from_range {
                     Some(n) if n > 0 => n,
-                    _ => self.head_content_length(&final_url, &mut stop).await.unwrap_or(0),
+                    _ => self
+                        .head_content_length(&final_url, request_headers, &mut stop)
+                        .await
+                        .unwrap_or(0),
                 };
 
                 return Ok(ProbeInfo {
@@ -4049,13 +5675,15 @@ impl DownloadManager {
                 // if `Accept-Ranges: bytes` is advertised on a multi-byte file, confirm with `bytes=0-1`.
                 if advertises_ranges && total_bytes > 1 {
                     drop(resp);
-                    let retry_fut = self
-                        .inner
-                        .client
-                        .get(&final_url)
-                        .header(RANGE, "bytes=0-1")
-                        .header(ACCEPT_ENCODING, "identity")
-                        .send();
+                    let retry_fut = apply_custom_headers(
+                        self.inner
+                            .client
+                            .get(&final_url)
+                            .header(RANGE, "bytes=0-1")
+                            .header(ACCEPT_ENCODING, "identity"),
+                        request_headers,
+                    )
+                    .send();
                     let retry_res = tokio::select! {
                         _ = stop.changed() => return Err(ProbeError::Cancelled),
                         _ = tokio::time::sleep(Duration::from_secs(WORKER_HEADER_TIMEOUT_SECS)) => {
@@ -4113,7 +5741,8 @@ impl DownloadManager {
         }
 
         // 2. Fallback to `HEAD` (e.g. 0-byte file returning 416, or proxy blocking Range header on probe)
-        let head_fut = self.inner.client.head(url).send();
+        let head_fut =
+            apply_custom_headers(self.inner.client.head(url), request_headers).send();
         let resp = tokio::select! {
             _ = stop.changed() => return Err(ProbeError::Cancelled),
             r = head_fut => r.map_err(ProbeError::Http)?,
@@ -4175,9 +5804,10 @@ impl DownloadManager {
     async fn head_content_length(
         &self,
         url: &str,
+        request_headers: Option<&HashMap<String, String>>,
         stop_rx: &mut watch::Receiver<StopSignal>,
     ) -> Option<u64> {
-        let fut = self.inner.client.head(url).send();
+        let fut = apply_custom_headers(self.inner.client.head(url), request_headers).send();
         let resp = tokio::select! {
             _ = stop_rx.changed() => return None,
             r = fut => r.ok()?,
@@ -4221,18 +5851,19 @@ impl ProbeError {
     }
 }
 
-async fn wait_settled(mut done_rx: watch::Receiver<bool>, timeout: Duration) {
+async fn wait_settled(mut done_rx: watch::Receiver<bool>, timeout: Duration) -> bool {
     if *done_rx.borrow() {
-        return;
+        return true;
     }
-    let _ = tokio::time::timeout(timeout, async move {
+    tokio::time::timeout(timeout, async move {
         while !*done_rx.borrow() {
             if done_rx.changed().await.is_err() {
                 break;
             }
         }
     })
-    .await;
+    .await
+    .is_ok()
 }
 
 async fn cancellable_sleep(
@@ -4329,7 +5960,48 @@ fn parse_content_disposition_filename(header: &str) -> Option<String> {
 
 pub fn sanitize_filename(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
-    let sanitized: String = base
+    sanitize_path_component(base).unwrap_or_else(|| "download.bin".to_string())
+}
+
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn sanitize_path_component(raw: &str) -> Option<String> {
+    let trimmed_raw = raw.trim();
+    if trimmed_raw.is_empty() || trimmed_raw == "." || trimmed_raw == ".." {
+        return None;
+    }
+    // Strip Windows drive prefixes like "C:" or "D:" if passed in an untrusted relative path
+    let bytes = trimmed_raw.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return None;
+    }
+    let sanitized: String = trimmed_raw
         .chars()
         .map(|c| match c {
             '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
@@ -4337,12 +6009,78 @@ pub fn sanitize_filename(name: &str) -> String {
             c => c,
         })
         .collect();
-    let trimmed = sanitized.trim_matches('.').trim();
-    if trimmed.is_empty() {
-        "download.bin".to_string()
-    } else {
-        trimmed.to_string()
+    let trimmed = sanitized.trim_end_matches(['.', ' ']).trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return None;
     }
+    let stem = trimmed.split('.').next().unwrap_or(trimmed);
+    if is_windows_reserved_stem(stem) {
+        Some(format!("_{trimmed}"))
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn normalize_folder_match_key(raw: &str) -> String {
+    raw.chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => ' ',
+            c if c.is_control() => ' ',
+            c => c.to_ascii_lowercase(),
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_end_matches('.')
+        .trim()
+        .to_string()
+}
+
+/// Resolves a torrent/cloud member's relative path (e.g. `"GamePack/MD5/QuickSFV.EXE"`) under
+/// `save_dir`, preserving internal subdirectories (`MD5/`), deduplicating a leading root folder
+/// when it matches `save_dir`'s leaf or `root_folder_hint`, and sanitizing against path traversal
+/// (`..`, absolute paths, Windows drive letters, and reserved device names).
+///
+/// Returns `(dest_dir, sanitized_filename)`.
+pub fn resolve_member_destination(
+    save_dir: &Path,
+    relative_path: &str,
+    root_folder_hint: Option<&str>,
+) -> (PathBuf, String) {
+    let mut parts: Vec<String> = relative_path
+        .split(['/', '\\'])
+        .filter_map(sanitize_path_component)
+        .collect();
+
+    if parts.is_empty() {
+        return (save_dir.to_path_buf(), "download.bin".to_string());
+    }
+
+    // Deduplicate top-level torrent root folder if it matches `save_dir`'s leaf folder or the
+    // torrent's own title so we never produce `...\PackName\PackName\MD5\QuickSFV.EXE`.
+    if parts.len() >= 2 {
+        let first_key = normalize_folder_match_key(&parts[0]);
+        let save_leaf_key = save_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(normalize_folder_match_key)
+            .unwrap_or_default();
+        let hint_key = root_folder_hint
+            .map(normalize_folder_match_key)
+            .unwrap_or_default();
+
+        if !first_key.is_empty() && (first_key == save_leaf_key || first_key == hint_key) {
+            parts.remove(0);
+        }
+    }
+
+    let file_name = parts.pop().unwrap_or_else(|| "download.bin".to_string());
+    let mut dest_dir = save_dir.to_path_buf();
+    for dir_seg in parts {
+        dest_dir.push(dir_seg);
+    }
+    (dest_dir, file_name)
 }
 
 fn unique_file_path(dir: &Path, filename: &str) -> PathBuf {
@@ -4713,6 +6451,7 @@ mod tests {
                             short_name: "file1.bin".into(),
                             size: f1_len,
                             direct_link: None,
+                            md5: None,
                         },
                         CloudFile {
                             id: "2".into(),
@@ -4720,6 +6459,7 @@ mod tests {
                             short_name: "file2.bin".into(),
                             size: f2_len,
                             direct_link: None,
+                            md5: None,
                         },
                     ],
                 })
@@ -4741,6 +6481,7 @@ mod tests {
                     kind: CloudItemKind::Torrent,
                     zip: true,
                     selected_file_ids: None,
+                    expected_md5: None,
                 }),
             )
             .await
@@ -4854,6 +6595,11 @@ mod tests {
             extract_summary: None,
             remote_host: None,
             is_sparse: false,
+            expected_md5: None,
+            integrity_status: None,
+            integrity_digest: None,
+            integrity_error: None,
+            request_headers: None,
             created_at: Utc::now().to_rfc3339(),
             completed_at: None,
         };
@@ -5032,6 +6778,7 @@ mod tests {
                             short_name: "ep1.mkv".into(),
                             size: l1,
                             direct_link: None,
+                            md5: None,
                         },
                         CloudFile {
                             id: "f2".into(),
@@ -5039,6 +6786,7 @@ mod tests {
                             short_name: "junk.txt".into(),
                             size: l2,
                             direct_link: None,
+                            md5: None,
                         },
                         CloudFile {
                             id: "f3".into(),
@@ -5046,6 +6794,7 @@ mod tests {
                             short_name: "ep3.mkv".into(),
                             size: l3,
                             direct_link: None,
+                            md5: None,
                         },
                     ],
                 })
@@ -5068,6 +6817,7 @@ mod tests {
                     kind: CloudItemKind::Torrent,
                     zip: true,
                     selected_file_ids: Some(vec!["f1".into(), "f3".into()]),
+                    expected_md5: None,
                 }),
             )
             .await
@@ -5102,5 +6852,1421 @@ mod tests {
         }
         assert!(names.iter().any(|n| n.ends_with("ep1.mkv")));
         assert!(names.iter().any(|n| n.ends_with("ep3.mkv")));
+    }
+
+    #[tokio::test]
+    async fn test_custom_browser_headers_cookie_referer_and_secret_redaction() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&dir.path().join("db.sqlite")).unwrap());
+        let mut settings = AppSettings::default();
+        settings.download_dir = dir.path().join("dl").to_string_lossy().to_string();
+        settings.connections_per_download = 2;
+
+        let payload: Vec<u8> = (0..(1_400_000usize))
+            .map(|i| ((i * 29 + 11) % 251) as u8)
+            .collect();
+        let payload_arc = Arc::new(payload.clone());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let expected_cookie = "session=top_secret_school_token";
+        let expected_referer = "https://portal.school.edu/math";
+        let expected_ua = "DebridRelayTestBrowser/1.0";
+
+        let srv_payload = payload_arc.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let body = srv_payload.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req_str = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let lower = req_str.to_ascii_lowercase();
+                    let ok_cookie = lower.contains(&format!("cookie: {expected_cookie}"));
+                    let ok_ref = lower.contains(&format!("referer: {expected_referer}"));
+                    let ok_ua = lower.contains(&format!("user-agent: {}", expected_ua.to_ascii_lowercase()));
+                    if !(ok_cookie && ok_ref && ok_ua) {
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                        return;
+                    }
+                    let total = body.len();
+                    let mut start = 0usize;
+                    let mut end = total - 1;
+                    let mut partial = false;
+                    for line in req_str.lines() {
+                        if let Some(rest) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                            let parts: Vec<&str> = rest.trim().split('-').collect();
+                            if parts.len() == 2 {
+                                start = parts[0].parse().unwrap_or(0);
+                                end = parts[1].parse().unwrap_or(total - 1).min(total - 1);
+                                partial = true;
+                            }
+                        }
+                    }
+                    let slice = &body[start..=end];
+                    let hdr = if partial {
+                        format!(
+                            "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {}\r\nContent-Disposition: attachment; filename=\"exam_bank.pdf\"\r\nConnection: close\r\n\r\n",
+                            slice.len()
+                        )
+                    } else {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nContent-Disposition: attachment; filename=\"exam_bank.pdf\"\r\nConnection: close\r\n\r\n",
+                            slice.len()
+                        )
+                    };
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(slice).await;
+                });
+            }
+        });
+
+        let mut headers = HashMap::new();
+        headers.insert("Cookie".into(), expected_cookie.into());
+        headers.insert("Referer".into(), expected_referer.into());
+        headers.insert("User-Agent".into(), expected_ua.into());
+
+        let mgr = DownloadManager::new(storage.clone(), settings, Client::new(), None).unwrap();
+        let task = mgr
+            .enqueue_with_headers(
+                format!("http://{addr}/getfile.php?id=42"),
+                None,
+                None,
+                None,
+                Some(2),
+                None,
+                Some(false),
+                Some(headers),
+            )
+            .await
+            .unwrap();
+
+        // Security check: serialized DownloadTask MUST NEVER contain the raw Cookie secret!
+        let serialized = serde_json::to_string(&task).unwrap();
+        assert!(
+            !serialized.contains(expected_cookie),
+            "Cookie leaked into serialized DownloadTask JSON!"
+        );
+
+        // Wait for completion
+        let final_path = loop {
+            let snap = mgr.snapshot().await;
+            let cur = snap.tasks.iter().find(|t| t.id == task.id).unwrap();
+            if cur.status == DownloadStatus::Completed {
+                assert_eq!(cur.name, "exam_bank.pdf", "Should upgrade generic getfile.php name via Content-Disposition");
+                break cur.file_path.clone();
+            }
+            assert_ne!(cur.status, DownloadStatus::Failed, "err: {:?}", cur.error);
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+
+        let disk_bytes = std::fs::read(&final_path).unwrap();
+        assert_eq!(disk_bytes, payload);
+
+        // Verify SQLite round-trip preserves request_headers for pause/resume across restarts
+        let loaded = storage.list_downloads().unwrap();
+        let row = loaded.iter().find(|t| t.id == task.id).unwrap();
+        assert_eq!(
+            row.request_headers
+                .as_ref()
+                .and_then(|m| m.get("cookie"))
+                .map(|s| s.as_str()),
+            Some(expected_cookie)
+        );
+    }
+
+    #[tokio::test]
+    async fn test_hls_m3u8_parallel_download_with_headers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&dir.path().join("db.sqlite")).unwrap());
+        let mut settings = AppSettings::default();
+        settings.download_dir = dir.path().join("dl").to_string_lossy().to_string();
+        settings.connections_per_download = 4;
+
+        let seg_count = 6usize;
+        let segs: Vec<Vec<u8>> = (0..seg_count)
+            .map(|i| vec![(i as u8 + 1) * 17; 32 * 1024])
+            .collect();
+        let expected_concat: Vec<u8> = segs.iter().flatten().copied().collect();
+        let segs_arc = Arc::new(segs);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let expected_cookie = "hls_auth=ok999";
+
+        let srv_segs = segs_arc.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let segs = srv_segs.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if !req.to_ascii_lowercase().contains(&format!("cookie: {expected_cookie}")) {
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                        return;
+                    }
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    if path == "/master.m3u8" {
+                        let body = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=1920x1080\nhigh.m3u8\n";
+                        let hdr = format!("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        let _ = sock.write_all(body.as_bytes()).await;
+                    } else if path == "/high.m3u8" {
+                        let mut body = String::from("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n");
+                        for i in 0..segs.len() {
+                            body.push_str(&format!("#EXTINF:4.0,\nseg{i}.ts\n"));
+                        }
+                        body.push_str("#EXT-X-ENDLIST\n");
+                        let hdr = format!("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        let _ = sock.write_all(body.as_bytes()).await;
+                    } else if let Some(idx) = path
+                        .strip_prefix("/seg")
+                        .and_then(|s| s.strip_suffix(".ts"))
+                        .and_then(|s| s.parse::<usize>().ok())
+                    {
+                        if let Some(data) = segs.get(idx) {
+                            let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len());
+                            let _ = sock.write_all(hdr.as_bytes()).await;
+                            let _ = sock.write_all(data).await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut headers = HashMap::new();
+        headers.insert("Cookie".into(), expected_cookie.into());
+
+        let mgr = DownloadManager::new(storage, settings, Client::new(), None).unwrap();
+        let task = mgr
+            .enqueue_with_headers(
+                format!("http://{addr}/master.m3u8"),
+                Some("Sample Anime Episode 01.m3u8".into()),
+                None,
+                None,
+                Some(4),
+                None,
+                Some(false),
+                Some(headers),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(task.name, "Sample Anime Episode 01.mp4");
+
+        let final_path = loop {
+            let snap = mgr.snapshot().await;
+            let cur = snap.tasks.iter().find(|t| t.id == task.id).unwrap();
+            if cur.status == DownloadStatus::Completed {
+                break cur.file_path.clone();
+            }
+            assert_ne!(cur.status, DownloadStatus::Failed, "err: {:?}", cur.error);
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+
+        // Raw dummy bytes won't remux in ffmpeg so fallback moves raw concatenated bytes cleanly
+        let disk_bytes = std::fs::read(&final_path).unwrap();
+        assert_eq!(disk_bytes, expected_concat);
+        assert!(!hls::hls_stage_dir(&task.file_path).exists());
+    }
+
+    #[test]
+    fn test_resolve_member_destination_preserves_subfolders_and_blocks_traversal() {
+        let pack_root = Path::new("E:/Downloads/Games/OpenArchive-Release-Pack");
+
+        // 1. Nested MD5 subfolder with matching top-level torrent folder deduplicated
+        let (dir1, name1) = resolve_member_destination(
+            pack_root,
+            "OpenArchive-Release-Pack/MD5/QuickSFV.EXE",
+            Some("OpenArchive-Release-Pack"),
+        );
+        assert_eq!(dir1, pack_root.join("MD5"));
+        assert_eq!(name1, "QuickSFV.EXE");
+
+        let (dir2, name2) = resolve_member_destination(
+            pack_root,
+            "OpenArchive-Release-Pack/MD5/pack-bins.md5",
+            Some("OpenArchive-Release-Pack"),
+        );
+        assert_eq!(dir2, pack_root.join("MD5"));
+        assert_eq!(name2, "pack-bins.md5");
+
+        // 2. Root-level file stays directly in pack_root
+        let (dir3, name3) = resolve_member_destination(
+            pack_root,
+            "OpenArchive-Release-Pack/Verify BIN files before installation.bat",
+            Some("OpenArchive-Release-Pack"),
+        );
+        assert_eq!(dir3, pack_root);
+        assert_eq!(name3, "Verify BIN files before installation.bat");
+
+        // 3. Relative path WITHOUT top-level torrent wrapper (e.g. "MD5/QuickSFV.ini") still keeps MD5/
+        let (dir4, name4) = resolve_member_destination(
+            pack_root,
+            "MD5/QuickSFV.ini",
+            Some("OpenArchive-Release-Pack"),
+        );
+        assert_eq!(dir4, pack_root.join("MD5"));
+        assert_eq!(name4, "QuickSFV.ini");
+
+        // 4. Real-Debrid leading slash + multi-level nested subdirectories
+        let (dir5, name5) = resolve_member_destination(
+            pack_root,
+            "/OpenArchive-Release-Pack/Data/Audio/en.pak",
+            Some("OpenArchive-Release-Pack"),
+        );
+        assert_eq!(dir5, pack_root.join("Data").join("Audio"));
+        assert_eq!(name5, "en.pak");
+
+        // 5. Path traversal, Windows drive letters, and reserved device names are neutralized
+        let (dir6, name6) = resolve_member_destination(
+            pack_root,
+            "../../Windows/C:/System32/../CON.txt",
+            None,
+        );
+        assert!(dir6.starts_with(pack_root));
+        assert!(!dir6.to_string_lossy().contains(".."));
+        assert!(!dir6.to_string_lossy().contains("C:"));
+        assert_eq!(name6, "_CON.txt");
+    }
+
+    #[tokio::test]
+    async fn test_enqueue_full_creates_nested_subfolder_and_preserves_pack_save_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&dir.path().join("db.sqlite")).unwrap());
+        let pack_dir = dir.path().join("OpenArchive-Release-Pack");
+        let mut settings = AppSettings::default();
+        settings.download_dir = dir.path().to_string_lossy().to_string();
+        settings.auto_verify_integrity = true;
+
+        let md5_body = b"d41d8cd98f00b204e9800998ecf8427e *../fg-01.bin\r\n".to_vec();
+        let expected_md5 = format!(
+            "{:x}",
+            <md5::Md5 as sha2::Digest>::digest(&md5_body)
+        );
+        let mut files = HashMap::new();
+        files.insert("/pack-bins.md5".to_string(), md5_body.clone());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let base = spawn_range_server(Arc::new(files), Arc::new(HashSet::new()), hits).await;
+
+        let mgr = DownloadManager::new(storage, settings, Client::new(), None).unwrap();
+        let task = mgr
+            .enqueue_full(
+                format!("{base}/pack-bins.md5"),
+                Some("pack-bins.md5".into()),
+                Some(pack_dir.to_string_lossy().to_string()),
+                Some(DebridProviderKind::TorBox),
+                Some(2),
+                Some(CloudDownloadSource {
+                    account_id: "acc1".into(),
+                    item_id: "183081901".into(),
+                    file_id: Some("8".into()),
+                    kind: CloudItemKind::Torrent,
+                    zip: false,
+                    selected_file_ids: None,
+                    expected_md5: Some(expected_md5.clone()),
+                }),
+                Some(false),
+                None,
+                Some("OpenArchive-Release-Pack/MD5/pack-bins.md5".into()),
+                Some("OpenArchive-Release-Pack".into()),
+                Some(expected_md5.clone()),
+            )
+            .await
+            .unwrap();
+
+        // save_dir stays at pack_dir (for clean pack grouping) while file_path preserves MD5/ subfolder!
+        assert_eq!(Path::new(&task.save_dir), pack_dir.as_path());
+        assert_eq!(
+            Path::new(&task.file_path),
+            pack_dir.join("MD5").join("pack-bins.md5").as_path()
+        );
+        assert_eq!(task.expected_md5.as_deref(), Some(expected_md5.as_str()));
+
+        // Wait for completion AND automatic MD5 verification!
+        let mut verified = false;
+        for _ in 0..100 {
+            let snap = mgr.snapshot().await;
+            let cur = snap.tasks.iter().find(|t| t.id == task.id).unwrap();
+            if cur.status == DownloadStatus::Completed
+                && cur.integrity_status.as_deref() == Some("verified")
+            {
+                assert_eq!(cur.integrity_digest.as_deref(), Some(expected_md5.as_str()));
+                verified = true;
+                break;
+            }
+            assert_ne!(cur.status, DownloadStatus::Failed, "err: {:?}", cur.error);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        assert!(verified, "Expected auto MD5 verification to succeed on completed file");
+        assert_eq!(
+            std::fs::read(pack_dir.join("MD5").join("pack-bins.md5")).unwrap(),
+            md5_body
+        );
+    }
+
+    #[tokio::test]
+    async fn test_integrity_verification_flags_md5_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&dir.path().join("db.sqlite")).unwrap());
+        let mut settings = AppSettings::default();
+        settings.download_dir = dir.path().join("dl").to_string_lossy().to_string();
+        settings.auto_verify_integrity = true;
+
+        let payload = b"corrupted-or-mismatched-payload-bytes".to_vec();
+        let mut files = HashMap::new();
+        files.insert("/bin.dat".to_string(), payload.clone());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let base = spawn_range_server(Arc::new(files), Arc::new(HashSet::new()), hits).await;
+
+        let mgr = DownloadManager::new(storage, settings, Client::new(), None).unwrap();
+        let task = mgr
+            .enqueue_full(
+                format!("{base}/bin.dat"),
+                Some("bin.dat".into()),
+                None,
+                Some(DebridProviderKind::TorBox),
+                Some(1),
+                None,
+                Some(false),
+                None,
+                None,
+                None,
+                Some("00000000000000000000000000000000".into()),
+            )
+            .await
+            .unwrap();
+
+        let mut saw_mismatch = false;
+        for _ in 0..100 {
+            let snap = mgr.snapshot().await;
+            let cur = snap.tasks.iter().find(|t| t.id == task.id).unwrap();
+            if cur.status == DownloadStatus::Completed
+                && cur.integrity_status.as_deref() == Some("mismatch")
+            {
+                assert!(
+                    cur.integrity_error
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("MD5 mismatch"),
+                    "Expected mismatch error detail, got {:?}",
+                    cur.integrity_error
+                );
+                saw_mismatch = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        assert!(saw_mismatch, "Expected auto-verification to flag MD5 mismatch");
+    }
+
+    #[tokio::test]
+    async fn test_rapid_pause_resume_and_concurrent_resume_single_flight_sparse() {
+        // 6 MiB payload (>= sparse::MIN_SIZE = 5 MiB -> exercises NTFS sparse path on Windows!)
+        let payload: Vec<u8> = (0..(6 * 1024 * 1024usize))
+            .map(|i| ((i.wrapping_mul(131) + 19) % 251) as u8)
+            .collect();
+        let expected_md5 = format!(
+            "{:x}",
+            <md5::Md5 as sha2::Digest>::digest(&payload)
+        );
+        let payload_arc = Arc::new(payload.clone());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv_payload = payload_arc.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let data = srv_payload.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let mut range_bounds: Option<(usize, usize)> = None;
+                    for line in req.lines() {
+                        if let Some(val) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                            let parts: Vec<&str> = val.trim().split('-').collect();
+                            if parts.len() == 2 {
+                                let start: usize = parts[0].parse().unwrap_or(0);
+                                let end: usize = parts[1]
+                                    .parse()
+                                    .unwrap_or(data.len() - 1)
+                                    .min(data.len() - 1);
+                                range_bounds = Some((start, end));
+                            }
+                        }
+                    }
+                    if let Some((s, e)) = range_bounds {
+                        let slice = &data[s..=e];
+                        let header = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {s}-{e}/{}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                            slice.len(),
+                            data.len()
+                        );
+                        if socket.write_all(header.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        // Paced 16 KiB chunks (~8 MiB/s across 8 connections) so all 3 rapid
+                        // pause/resume cycles reliably interrupt active multi-segment transfers!
+                        let mut off = 0usize;
+                        while off < slice.len() {
+                            let end = (off + 16 * 1024).min(slice.len());
+                            if socket.write_all(&slice[off..end]).await.is_err() {
+                                return;
+                            }
+                            off = end;
+                            if slice.len() > 1 {
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(Storage::open(&dir.path().join("race.db")).unwrap());
+        let mut settings = AppSettings::default();
+        settings.download_dir = dir.path().join("dl").to_string_lossy().to_string();
+        settings.connections_per_download = 8;
+        settings.max_concurrent_downloads = 2;
+        settings.auto_fetch_subtitles = false;
+        settings.auto_verify_integrity = true;
+
+        let mgr = DownloadManager::new(storage, settings, Client::new(), None).unwrap();
+        let task = mgr
+            .enqueue_full(
+                format!("http://{addr}/fg-01.bin"),
+                Some("fg-01.bin".into()),
+                None,
+                Some(DebridProviderKind::TorBox),
+                Some(8),
+                None,
+                Some(false),
+                None,
+                None,
+                None,
+                Some(expected_md5.clone()),
+            )
+            .await
+            .unwrap();
+
+        // Perform 3 rapid pause -> concurrent multi-resume cycles!
+        let mut last_paused_bytes = 0u64;
+        let mut paused_cycles = 0usize;
+        for cycle in 0..3 {
+            // Wait until ~400 KiB lands beyond previous pause
+            for _ in 0..100 {
+                let snap = mgr.snapshot().await;
+                let cur = snap.tasks.iter().find(|t| t.id == task.id).unwrap();
+                if cur.status == DownloadStatus::Completed {
+                    break;
+                }
+                if cur.downloaded_bytes >= last_paused_bytes + 384 * 1024 {
+                    break;
+                }
+                assert_ne!(cur.status, DownloadStatus::Failed, "cycle {cycle}: {:?}", cur.error);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+
+            let cur_status = mgr
+                .snapshot()
+                .await
+                .tasks
+                .into_iter()
+                .find(|t| t.id == task.id)
+                .unwrap()
+                .status;
+            if cur_status == DownloadStatus::Completed {
+                break;
+            }
+
+            // Pause must strictly wait for full settlement & remove ActiveControl before returning!
+            mgr.pause(&task.id).await.unwrap();
+            assert!(
+                !mgr.inner.controls.lock().await.contains_key(&task.id),
+                "ActiveControl MUST be fully settled and removed before pause() returns (cycle {cycle})"
+            );
+            let paused_task = mgr
+                .snapshot()
+                .await
+                .tasks
+                .into_iter()
+                .find(|t| t.id == task.id)
+                .unwrap();
+            if paused_task.status == DownloadStatus::Completed {
+                break;
+            }
+            assert_eq!(paused_task.status, DownloadStatus::Paused);
+            assert!(paused_task.downloaded_bytes >= last_paused_bytes);
+            last_paused_bytes = paused_task.downloaded_bytes;
+            paused_cycles += 1;
+
+            // Verify sidecar matches exact paused bytes on disk immediately upon pause() return
+            let meta = ResumeState::load(&meta_file_path(&paused_task.file_path))
+                .expect("Sidecar must be durably written before pause() returns");
+            assert_eq!(meta.downloaded(), paused_task.downloaded_bytes);
+
+            // Fire 6 CONCURRENT resume() calls simultaneously to stress single-flight guards!
+            let (r1, r2, r3, r4, r5, r6) = tokio::join!(
+                mgr.resume(&task.id),
+                mgr.resume(&task.id),
+                mgr.resume(&task.id),
+                mgr.resume(&task.id),
+                mgr.resume(&task.id),
+                mgr.resume(&task.id),
+            );
+            assert!(r1.is_ok() && r2.is_ok() && r3.is_ok() && r4.is_ok() && r5.is_ok() && r6.is_ok());
+
+            // Calling resume AGAIN while actively downloading must be an instant no-op!
+            let started_noop = Instant::now();
+            mgr.resume(&task.id).await.unwrap();
+            assert!(
+                started_noop.elapsed() < Duration::from_secs(1),
+                "resume() on already-running task must be an instant no-op, not block!"
+            );
+        }
+        assert!(
+            paused_cycles >= 2,
+            "Expected at least 2 mid-transfer pause/resume cycles, ran {paused_cycles}"
+        );
+
+        // Wait for completion AND auto MD5 integrity verification!
+        let mut final_path = None;
+        for _ in 0..200 {
+            let snap = mgr.snapshot().await;
+            let cur = snap.tasks.iter().find(|t| t.id == task.id).unwrap();
+            if cur.status == DownloadStatus::Completed
+                && cur.integrity_status.as_deref() == Some("verified")
+            {
+                final_path = Some(cur.file_path.clone());
+                break;
+            }
+            assert_ne!(cur.status, DownloadStatus::Failed, "err: {:?}", cur.error);
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        let final_path = final_path.expect("Expected sparse multi-segment download to complete & verify");
+        let disk_bytes = std::fs::read(&final_path).unwrap();
+        assert_eq!(disk_bytes.len(), payload.len());
+        assert_eq!(disk_bytes, payload, "Sparse multi-segment file must have ZERO holes or shifted bytes");
+
+        // Audit event timeline: NEVER two consecutive "Resumed at" events without an intervening "Paused cleanly"!
+        let events = mgr.get_events(&task.id);
+        let mut saw_resume_without_pause = false;
+        let mut last_was_resume = false;
+        for ev in &events {
+            if ev.message.starts_with("Resumed at ") {
+                if last_was_resume {
+                    saw_resume_without_pause = true;
+                }
+                last_was_resume = true;
+            } else if ev.message.starts_with("Paused cleanly") {
+                last_was_resume = false;
+            }
+        }
+        assert!(
+            !saw_resume_without_pause,
+            "Double-resume detected in timeline without intervening pause! events={events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_verify_integrity_backfills_torbox_md5_and_compares() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("torbox_md5_backfill.db");
+        let storage = Arc::new(Storage::open(&db_path).unwrap());
+        let mut settings = AppSettings::default();
+        settings.download_dir = dir.path().join("dl").to_string_lossy().to_string();
+        std::fs::create_dir_all(&settings.download_dir).unwrap();
+
+        let good_payload = b"archive-pack-part-01-bin-valid-bytes-1234567890".to_vec();
+        let good_md5 = format!("{:x}", <md5::Md5 as sha2::Digest>::digest(&good_payload));
+        let bad_payload = b"corrupted-local-bytes-on-disk".to_vec();
+
+        let good_path = Path::new(&settings.download_dir).join("fg-01.bin");
+        let bad_path = Path::new(&settings.download_dir).join("fg-02.bin");
+        std::fs::write(&good_path, &good_payload).unwrap();
+        std::fs::write(&bad_path, &bad_payload).unwrap();
+
+        let mgr = DownloadManager::new(storage.clone(), settings, Client::new(), None).unwrap();
+        let good_md5_srv = good_md5.clone();
+        let fetch_calls = Arc::new(AtomicUsize::new(0));
+        let fetch_calls_srv = fetch_calls.clone();
+        let fetcher: CloudItemFetcher = Arc::new(move |acc_id, item_id, kind| {
+            let md5_val = good_md5_srv.clone();
+            let calls = fetch_calls_srv.clone();
+            Box::pin(async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(CloudItem {
+                    id: item_id,
+                    provider: DebridProviderKind::TorBox,
+                    account_id: acc_id,
+                    kind,
+                    name: "OpenArchive-Release-Pack".into(),
+                    hash: None,
+                    size: 1000,
+                    progress: 100.0,
+                    status: CloudItemStatus::Cached,
+                    raw_status: "cached".into(),
+                    download_speed: 0,
+                    upload_speed: 0,
+                    seeds: 0,
+                    peers: 0,
+                    cached: true,
+                    download_ready: true,
+                    created_at: None,
+                    files: vec![
+                        CloudFile {
+                            id: "0".into(),
+                            name: "OpenArchive-Release-Pack/fg-01.bin".into(),
+                            short_name: "fg-01.bin".into(),
+                            size: 47,
+                            direct_link: None,
+                            md5: Some(md5_val),
+                        },
+                        CloudFile {
+                            id: "1".into(),
+                            name: "OpenArchive-Release-Pack/fg-02.bin".into(),
+                            short_name: "fg-02.bin".into(),
+                            size: 29,
+                            direct_link: None,
+                            md5: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+                        },
+                    ],
+                })
+            })
+        });
+        mgr.set_cloud_item_fetcher(fetcher);
+
+        let make_legacy_torbox_task = |id: &str, name: &str, path: &Path, fid: &str| DownloadTask {
+            id: id.into(),
+            name: name.into(),
+            url: "https://cdn.torbox.app/legacy".into(),
+            save_dir: path.parent().unwrap().to_string_lossy().to_string(),
+            file_path: path.to_string_lossy().to_string(),
+            total_bytes: std::fs::metadata(path).unwrap().len(),
+            downloaded_bytes: std::fs::metadata(path).unwrap().len(),
+            speed_bytes_per_sec: 0,
+            eta_seconds: Some(0),
+            status: DownloadStatus::Completed,
+            priority: DownloadPriority::Normal,
+            queue_order: 1,
+            error: None,
+            connections: 8,
+            supports_range: true,
+            segments: Vec::new(),
+            source_provider: Some(DebridProviderKind::TorBox),
+            cloud_source: Some(CloudDownloadSource {
+                account_id: "tb_acc".into(),
+                item_id: "183081901".into(),
+                file_id: Some(fid.into()),
+                kind: CloudItemKind::Torrent,
+                zip: false,
+                selected_file_ids: None,
+                expected_md5: None, // Legacy download: NULL expected_md5!
+            }),
+            subtitle_summary: None,
+            waiting_for_network: false,
+            auto_subtitles_override: None,
+            extract_summary: None,
+            remote_host: Some("cdn.torbox.app".into()),
+            is_sparse: false,
+            expected_md5: None, // NULL in DB!
+            integrity_status: None,
+            integrity_digest: None,
+            integrity_error: None,
+            request_headers: None,
+            created_at: Utc::now().to_rfc3339(),
+            completed_at: Some(Utc::now().to_rfc3339()),
+        };
+
+        let t_good = make_legacy_torbox_task("tb-good", "fg-01.bin", &good_path, "0");
+        let t_bad = make_legacy_torbox_task("tb-bad", "fg-02.bin", &bad_path, "1");
+        storage.upsert_download(&t_good).unwrap();
+        storage.upsert_download(&t_bad).unwrap();
+        {
+            let mut tasks = mgr.inner.tasks.write().await;
+            tasks.insert(t_good.id.clone(), t_good);
+            tasks.insert(t_bad.id.clone(), t_bad);
+        }
+
+        // 1. Matching file: must fetch MD5 from TorBox, persist expected_md5, and mark "verified" (NOT "computed")!
+        let res_good = mgr.verify_download_integrity("tb-good").await.unwrap();
+        assert_eq!(res_good.digest, good_md5);
+        assert_eq!(res_good.expected_match, Some(true));
+
+        let db_rows = storage.list_downloads().unwrap();
+        let row_good = db_rows.iter().find(|r| r.id == "tb-good").unwrap();
+        assert_eq!(row_good.expected_md5.as_deref(), Some(good_md5.as_str()));
+        assert_eq!(
+            row_good.cloud_source.as_ref().and_then(|c| c.expected_md5.as_deref()),
+            Some(good_md5.as_str())
+        );
+        assert_eq!(row_good.integrity_status.as_deref(), Some("verified"));
+        assert_eq!(row_good.integrity_digest.as_deref(), Some(good_md5.as_str()));
+
+        // 2. Corrupted file: must fetch MD5 from TorBox, persist expected_md5, and mark "mismatch"!
+        let res_bad = mgr.verify_download_integrity("tb-bad").await.unwrap();
+        assert_eq!(res_bad.expected_match, Some(false));
+
+        let db_rows2 = storage.list_downloads().unwrap();
+        let row_bad = db_rows2.iter().find(|r| r.id == "tb-bad").unwrap();
+        assert_eq!(
+            row_bad.expected_md5.as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert_eq!(row_bad.integrity_status.as_deref(), Some("mismatch"));
+        assert!(row_bad
+            .integrity_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("MD5 mismatch"));
+        assert_eq!(fetch_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn test_verify_integrity_double_trigger_single_flight_and_unsticks_stale_verifying() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("single_flight_verify.db");
+        let storage = Arc::new(Storage::open(&db_path).unwrap());
+        let mut settings = AppSettings::default();
+        settings.download_dir = dir.path().join("dl").to_string_lossy().to_string();
+        std::fs::create_dir_all(&settings.download_dir).unwrap();
+
+        let payload: Vec<u8> = (0..(2 * 1024 * 1024usize))
+            .map(|i| ((i * 19 + 7) % 251) as u8)
+            .collect();
+        let expected_md5 = format!("{:x}", <md5::Md5 as sha2::Digest>::digest(&payload));
+        let path = Path::new(&settings.download_dir).join("fg-01.bin");
+        std::fs::write(&path, &payload).unwrap();
+
+        // Simulate a legacy stuck row with `integrity_status = "verifying"` left in SQLite!
+        let stuck_task = DownloadTask {
+            id: "fg-01-stuck".into(),
+            name: "fg-01.bin".into(),
+            url: "https://cdn.torbox.app/fg-01.bin".into(),
+            save_dir: settings.download_dir.clone(),
+            file_path: path.to_string_lossy().to_string(),
+            total_bytes: payload.len() as u64,
+            downloaded_bytes: payload.len() as u64,
+            speed_bytes_per_sec: 0,
+            eta_seconds: Some(0),
+            status: DownloadStatus::Completed,
+            priority: DownloadPriority::Normal,
+            queue_order: 1,
+            error: None,
+            connections: 8,
+            supports_range: true,
+            segments: Vec::new(),
+            source_provider: Some(DebridProviderKind::TorBox),
+            cloud_source: Some(CloudDownloadSource {
+                account_id: "tb_acc".into(),
+                item_id: "183081901".into(),
+                file_id: Some("0".into()),
+                kind: CloudItemKind::Torrent,
+                zip: false,
+                selected_file_ids: None,
+                expected_md5: None,
+            }),
+            subtitle_summary: None,
+            waiting_for_network: false,
+            auto_subtitles_override: None,
+            extract_summary: None,
+            remote_host: Some("cdn.torbox.app".into()),
+            is_sparse: false,
+            expected_md5: None,
+            integrity_status: Some("verifying".into()), // Stuck from previous crash/exit!
+            integrity_digest: None,
+            integrity_error: None,
+            request_headers: None,
+            created_at: Utc::now().to_rfc3339(),
+            completed_at: Some(Utc::now().to_rfc3339()),
+        };
+        storage.upsert_download(&stuck_task).unwrap();
+
+        // Initializing DownloadManager MUST immediately clear the stale 'verifying' state!
+        let mgr = DownloadManager::new(storage.clone(), settings, Client::new(), None).unwrap();
+        let initial = mgr
+            .snapshot()
+            .await
+            .tasks
+            .into_iter()
+            .find(|t| t.id == "fg-01-stuck")
+            .unwrap();
+        assert_eq!(
+            initial.integrity_status, None,
+            "Startup normalization must clear stale 'verifying' status!"
+        );
+
+        // Attach a slow TorBox fetcher (150ms) and trigger 3 concurrent verify calls!
+        let fetch_count = Arc::new(AtomicUsize::new(0));
+        let fc = fetch_count.clone();
+        let md5_srv = expected_md5.clone();
+        let payload_len = payload.len() as u64;
+        let fetcher: CloudItemFetcher = Arc::new(move |acc_id, item_id, kind| {
+            let fc = fc.clone();
+            let md5_val = md5_srv.clone();
+            Box::pin(async move {
+                fc.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                Ok(CloudItem {
+                    id: item_id,
+                    provider: DebridProviderKind::TorBox,
+                    account_id: acc_id,
+                    kind,
+                    name: "Pack".into(),
+                    hash: None,
+                    size: payload_len,
+                    progress: 100.0,
+                    status: CloudItemStatus::Cached,
+                    raw_status: "cached".into(),
+                    download_speed: 0,
+                    upload_speed: 0,
+                    seeds: 0,
+                    peers: 0,
+                    cached: true,
+                    download_ready: true,
+                    created_at: None,
+                    files: vec![CloudFile {
+                        id: "0".into(),
+                        name: "Pack/fg-01.bin".into(),
+                        short_name: "fg-01.bin".into(),
+                        size: payload_len,
+                        direct_link: None,
+                        md5: Some(md5_val),
+                    }],
+                })
+            })
+        });
+        mgr.set_cloud_item_fetcher(fetcher);
+
+        let (r1, r2, r3) = tokio::join!(
+            mgr.verify_download_integrity("fg-01-stuck"),
+            mgr.verify_download_integrity("fg-01-stuck"),
+            mgr.verify_download_integrity("fg-01-stuck"),
+        );
+        let c1 = r1.unwrap();
+        let c2 = r2.unwrap();
+        let c3 = r3.unwrap();
+        assert_eq!(c1.digest, expected_md5);
+        assert_eq!(c2.digest, expected_md5);
+        assert_eq!(c3.digest, expected_md5);
+        assert_eq!(c1.expected_match, Some(true));
+        assert_eq!(c2.expected_match, Some(true));
+        assert_eq!(c3.expected_match, Some(true));
+        assert_eq!(
+            fetch_count.load(Ordering::SeqCst),
+            1,
+            "Concurrent duplicate triggers must run single-flight (only 1 fetch & 1 hash)!"
+        );
+        assert!(
+            mgr.inner.verifying_tasks.lock().await.is_empty(),
+            "verifying_tasks map must be empty after completion"
+        );
+        let final_task = mgr
+            .snapshot()
+            .await
+            .tasks
+            .into_iter()
+            .find(|t| t.id == "fg-01-stuck")
+            .unwrap();
+        assert_eq!(final_task.integrity_status.as_deref(), Some("verified"));
+        assert_eq!(final_task.expected_md5.as_deref(), Some(expected_md5.as_str()));
+    }
+
+    #[tokio::test]
+    async fn test_verify_integrity_torbox_null_md5_logs_and_falls_back_to_local_md5_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("local_sidecar_verify.db");
+        let storage = Arc::new(Storage::open(&db_path).unwrap());
+        let pack_dir = dir.path().join("OpenArchive-Release-Pack");
+        let md5_dir = pack_dir.join("MD5");
+        std::fs::create_dir_all(&md5_dir).unwrap();
+
+        let mut settings = AppSettings::default();
+        settings.download_dir = pack_dir.to_string_lossy().to_string();
+
+        let good_payload = b"fg-01-repack-good-payload-bytes".to_vec();
+        let good_md5 = format!("{:x}", <md5::Md5 as sha2::Digest>::digest(&good_payload));
+        let bad_payload = b"fg-02-corrupted-bytes".to_vec();
+        let expected_bad_md5 = "11112222333344445555666677778888".to_string();
+
+        let good_path = pack_dir.join("fg-01.bin");
+        let bad_path = pack_dir.join("fg-02.bin");
+        std::fs::write(&good_path, &good_payload).unwrap();
+        std::fs::write(&bad_path, &bad_payload).unwrap();
+        std::fs::write(
+            md5_dir.join("pack-bins.md5"),
+            format!(
+                "; QuickSFV checksum manifest\r\n{good_md5} *../fg-01.bin\r\n{expected_bad_md5} *../fg-02.bin\r\n"
+            ),
+        )
+        .unwrap();
+
+        let mgr = DownloadManager::new(storage.clone(), settings, Client::new(), None).unwrap();
+        let fetcher: CloudItemFetcher = Arc::new(move |acc_id, item_id, kind| {
+            Box::pin(async move {
+                Ok(CloudItem {
+                    id: item_id,
+                    provider: DebridProviderKind::TorBox,
+                    account_id: acc_id,
+                    kind,
+                    name: "OpenArchive-Release-Pack".into(),
+                    hash: None,
+                    size: 1000,
+                    progress: 100.0,
+                    status: CloudItemStatus::Cached,
+                    raw_status: "cached".into(),
+                    download_speed: 0,
+                    upload_speed: 0,
+                    seeds: 0,
+                    peers: 0,
+                    cached: true,
+                    download_ready: true,
+                    created_at: None,
+                    files: vec![
+                        CloudFile {
+                            id: "0".into(),
+                            name: "OpenArchive-Release-Pack/fg-01.bin".into(),
+                            short_name: "fg-01.bin".into(),
+                            size: 31,
+                            direct_link: None,
+                            md5: None, // Real TorBox behavior on unzipped torrent files
+                        },
+                        CloudFile {
+                            id: "1".into(),
+                            name: "OpenArchive-Release-Pack/fg-02.bin".into(),
+                            short_name: "fg-02.bin".into(),
+                            size: 21,
+                            direct_link: None,
+                            md5: None,
+                        },
+                    ],
+                })
+            })
+        });
+        mgr.set_cloud_item_fetcher(fetcher);
+
+        let make_task = |id: &str, name: &str, path: &Path, fid: &str| DownloadTask {
+            id: id.into(),
+            name: name.into(),
+            url: "https://cdn.torbox.app/legacy".into(),
+            save_dir: pack_dir.to_string_lossy().to_string(),
+            file_path: path.to_string_lossy().to_string(),
+            total_bytes: std::fs::metadata(path).unwrap().len(),
+            downloaded_bytes: std::fs::metadata(path).unwrap().len(),
+            speed_bytes_per_sec: 0,
+            eta_seconds: Some(0),
+            status: DownloadStatus::Completed,
+            priority: DownloadPriority::Normal,
+            queue_order: 1,
+            error: None,
+            connections: 8,
+            supports_range: true,
+            segments: Vec::new(),
+            source_provider: Some(DebridProviderKind::TorBox),
+            cloud_source: Some(CloudDownloadSource {
+                account_id: "tb_acc".into(),
+                item_id: "183081901".into(),
+                file_id: Some(fid.into()),
+                kind: CloudItemKind::Torrent,
+                zip: false,
+                selected_file_ids: None,
+                expected_md5: None,
+            }),
+            subtitle_summary: None,
+            waiting_for_network: false,
+            auto_subtitles_override: None,
+            extract_summary: None,
+            remote_host: Some("cdn.torbox.app".into()),
+            is_sparse: false,
+            expected_md5: None,
+            integrity_status: None,
+            integrity_digest: None,
+            integrity_error: None,
+            request_headers: None,
+            created_at: Utc::now().to_rfc3339(),
+            completed_at: Some(Utc::now().to_rfc3339()),
+        };
+
+        let t1 = make_task("tb-null-good", "fg-01.bin", &good_path, "0");
+        let t2 = make_task("tb-null-bad", "fg-02.bin", &bad_path, "1");
+        storage.upsert_download(&t1).unwrap();
+        storage.upsert_download(&t2).unwrap();
+        {
+            let mut tasks = mgr.inner.tasks.write().await;
+            tasks.insert(t1.id.clone(), t1);
+            tasks.insert(t2.id.clone(), t2);
+        }
+
+        let res1 = mgr.verify_download_integrity("tb-null-good").await.unwrap();
+        assert_eq!(res1.algorithm, "md5");
+        assert_eq!(res1.digest, good_md5);
+        assert_eq!(res1.expected_match, Some(true));
+
+        let events1 = mgr.get_events("tb-null-good");
+        assert!(
+            events1.iter().any(|e| e.level == "info" && e.message.contains("md5: null")),
+            "Expected INFO log for TorBox md5: null, got: {events1:?}"
+        );
+        assert!(
+            events1.iter().any(|e| e.message.contains("MD5/pack-bins.md5")),
+            "Expected log mentioning local sidecar MD5/pack-bins.md5, got: {events1:?}"
+        );
+
+        let res2 = mgr.verify_download_integrity("tb-null-bad").await.unwrap();
+        assert_eq!(res2.expected_match, Some(false));
+
+        let rows = storage.list_downloads().unwrap();
+        let row1 = rows.iter().find(|r| r.id == "tb-null-good").unwrap();
+        assert_eq!(row1.expected_md5.as_deref(), Some(good_md5.as_str()));
+        assert_eq!(row1.integrity_status.as_deref(), Some("verified"));
+
+        let row2 = rows.iter().find(|r| r.id == "tb-null-bad").unwrap();
+        assert_eq!(row2.expected_md5.as_deref(), Some(expected_bad_md5.as_str()));
+        assert_eq!(row2.integrity_status.as_deref(), Some("mismatch"));
+    }
+
+    #[tokio::test]
+    async fn test_verify_integrity_torbox_null_md5_fetches_cloud_md5_sidecar_and_caches() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("cloud_sidecar_verify.db");
+        let storage = Arc::new(Storage::open(&db_path).unwrap());
+        let pack_dir = dir.path().join("OpenArchive-Release-Pack");
+        std::fs::create_dir_all(&pack_dir).unwrap();
+
+        let mut settings = AppSettings::default();
+        settings.download_dir = pack_dir.to_string_lossy().to_string();
+
+        let good_payload = b"fg-01-valid-payload-from-cloud-sidecar".to_vec();
+        let good_md5 = format!("{:x}", <md5::Md5 as sha2::Digest>::digest(&good_payload));
+        let bad_payload = b"fg-02-corrupted-payload-from-cloud-sidecar".to_vec();
+        let expected_bad_md5 = "deadbeefdeadbeefdeadbeefdeadbeef".to_string();
+
+        // NOTE: No local .md5 file on disk! Must fetch MD5/pack-bins.md5 from cloud torrent on demand.
+        let good_path = pack_dir.join("fg-01.bin");
+        let bad_path = pack_dir.join("fg-02.bin");
+        std::fs::write(&good_path, &good_payload).unwrap();
+        std::fs::write(&bad_path, &bad_payload).unwrap();
+
+        let manifest_body = format!(
+            "; Generated by QuickSFV\r\n{good_md5} *../fg-01.bin\r\n{expected_bad_md5} *../fg-02.bin\r\n"
+        );
+        let manifest_len = manifest_body.len() as u64;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let http_gets = Arc::new(AtomicUsize::new(0));
+        let http_gets_srv = http_gets.clone();
+        let body_srv = manifest_body.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let gets = http_gets_srv.clone();
+                let body = body_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    gets.fetch_add(1, Ordering::SeqCst);
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(body.as_bytes()).await;
+                });
+            }
+        });
+
+        let refresh_calls = Arc::new(AtomicUsize::new(0));
+        let refresh_calls_cb = refresh_calls.clone();
+        let refresher: LinkRefresher = Arc::new(move |src| {
+            let calls = refresh_calls_cb.clone();
+            Box::pin(async move {
+                assert_eq!(src.file_id.as_deref(), Some("8"));
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(format!("http://{addr}/MD5/pack-bins.md5"))
+            })
+        });
+
+        let mgr = DownloadManager::new(storage.clone(), settings, Client::new(), Some(refresher)).unwrap();
+        let fetcher: CloudItemFetcher = Arc::new(move |acc_id, item_id, kind| {
+            Box::pin(async move {
+                Ok(CloudItem {
+                    id: item_id,
+                    provider: DebridProviderKind::TorBox,
+                    account_id: acc_id,
+                    kind,
+                    name: "OpenArchive-Release-Pack".into(),
+                    hash: None,
+                    size: 1000,
+                    progress: 100.0,
+                    status: CloudItemStatus::Cached,
+                    raw_status: "cached".into(),
+                    download_speed: 0,
+                    upload_speed: 0,
+                    seeds: 0,
+                    peers: 0,
+                    cached: true,
+                    download_ready: true,
+                    created_at: None,
+                    files: vec![
+                        CloudFile {
+                            id: "0".into(),
+                            name: "OpenArchive-Release-Pack/fg-01.bin".into(),
+                            short_name: "fg-01.bin".into(),
+                            size: 38,
+                            direct_link: None,
+                            md5: None,
+                        },
+                        CloudFile {
+                            id: "1".into(),
+                            name: "OpenArchive-Release-Pack/fg-02.bin".into(),
+                            short_name: "fg-02.bin".into(),
+                            size: 42,
+                            direct_link: None,
+                            md5: None,
+                        },
+                        CloudFile {
+                            id: "8".into(),
+                            name: "OpenArchive-Release-Pack/MD5/pack-bins.md5".into(),
+                            short_name: "pack-bins.md5".into(),
+                            size: manifest_len,
+                            direct_link: None,
+                            md5: None,
+                        },
+                    ],
+                })
+            })
+        });
+        mgr.set_cloud_item_fetcher(fetcher);
+
+        let make_task = |id: &str, name: &str, path: &Path, fid: &str| DownloadTask {
+            id: id.into(),
+            name: name.into(),
+            url: "https://cdn.torbox.app/legacy".into(),
+            save_dir: pack_dir.to_string_lossy().to_string(),
+            file_path: path.to_string_lossy().to_string(),
+            total_bytes: std::fs::metadata(path).unwrap().len(),
+            downloaded_bytes: std::fs::metadata(path).unwrap().len(),
+            speed_bytes_per_sec: 0,
+            eta_seconds: Some(0),
+            status: DownloadStatus::Completed,
+            priority: DownloadPriority::Normal,
+            queue_order: 1,
+            error: None,
+            connections: 8,
+            supports_range: true,
+            segments: Vec::new(),
+            source_provider: Some(DebridProviderKind::TorBox),
+            cloud_source: Some(CloudDownloadSource {
+                account_id: "tb_acc".into(),
+                item_id: "183081901".into(),
+                file_id: Some(fid.into()),
+                kind: CloudItemKind::Torrent,
+                zip: false,
+                selected_file_ids: None,
+                expected_md5: None,
+            }),
+            subtitle_summary: None,
+            waiting_for_network: false,
+            auto_subtitles_override: None,
+            extract_summary: None,
+            remote_host: Some("cdn.torbox.app".into()),
+            is_sparse: false,
+            expected_md5: None,
+            integrity_status: None,
+            integrity_digest: None,
+            integrity_error: None,
+            request_headers: None,
+            created_at: Utc::now().to_rfc3339(),
+            completed_at: Some(Utc::now().to_rfc3339()),
+        };
+
+        let t1 = make_task("cloud-sc-good", "fg-01.bin", &good_path, "0");
+        let t2 = make_task("cloud-sc-bad", "fg-02.bin", &bad_path, "1");
+        storage.upsert_download(&t1).unwrap();
+        storage.upsert_download(&t2).unwrap();
+        {
+            let mut tasks = mgr.inner.tasks.write().await;
+            tasks.insert(t1.id.clone(), t1);
+            tasks.insert(t2.id.clone(), t2);
+        }
+
+        let res1 = mgr.verify_download_integrity("cloud-sc-good").await.unwrap();
+        assert_eq!(res1.digest, good_md5);
+        assert_eq!(res1.expected_match, Some(true));
+
+        let res2 = mgr.verify_download_integrity("cloud-sc-bad").await.unwrap();
+        assert_eq!(res2.expected_match, Some(false));
+
+        // Cloud sidecar must be cached across files in the same torrent pack!
+        assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(http_gets.load(Ordering::SeqCst), 1);
+
+        let rows = storage.list_downloads().unwrap();
+        let r1 = rows.iter().find(|r| r.id == "cloud-sc-good").unwrap();
+        assert_eq!(r1.expected_md5.as_deref(), Some(good_md5.as_str()));
+        assert_eq!(r1.integrity_status.as_deref(), Some("verified"));
+
+        let r2 = rows.iter().find(|r| r.id == "cloud-sc-bad").unwrap();
+        assert_eq!(r2.expected_md5.as_deref(), Some(expected_bad_md5.as_str()));
+        assert_eq!(r2.integrity_status.as_deref(), Some("mismatch"));
+    }
+
+    #[tokio::test]
+    async fn test_verify_integrity_logs_warn_on_missing_torbox_file_id_and_supports_sha256_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("warn_sha256_verify.db");
+        let storage = Arc::new(Storage::open(&db_path).unwrap());
+        let dl_dir = dir.path().join("iso");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+
+        let mut settings = AppSettings::default();
+        settings.download_dir = dl_dir.to_string_lossy().to_string();
+
+        let payload = b"ubuntu-24.04-desktop-amd64-iso-sample".to_vec();
+        let sha256 = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&payload));
+        let iso_path = dl_dir.join("ubuntu.iso");
+        std::fs::write(&iso_path, &payload).unwrap();
+        std::fs::write(
+            dl_dir.join("SHA256SUMS.sha256"),
+            format!("{sha256}  ubuntu.iso\n"),
+        )
+        .unwrap();
+
+        let mgr = DownloadManager::new(storage.clone(), settings, Client::new(), None).unwrap();
+        let fetcher: CloudItemFetcher = Arc::new(move |acc_id, item_id, kind| {
+            Box::pin(async move {
+                Ok(CloudItem {
+                    id: item_id,
+                    provider: DebridProviderKind::TorBox,
+                    account_id: acc_id,
+                    kind,
+                    name: "Ubuntu".into(),
+                    hash: None,
+                    size: 100,
+                    progress: 100.0,
+                    status: CloudItemStatus::Cached,
+                    raw_status: "cached".into(),
+                    download_speed: 0,
+                    upload_speed: 0,
+                    seeds: 0,
+                    peers: 0,
+                    cached: true,
+                    download_ready: true,
+                    created_at: None,
+                    files: vec![CloudFile {
+                        id: "0".into(),
+                        name: "Ubuntu/other.iso".into(),
+                        short_name: "other.iso".into(),
+                        size: 100,
+                        direct_link: None,
+                        md5: None,
+                    }],
+                })
+            })
+        });
+        mgr.set_cloud_item_fetcher(fetcher);
+
+        let task = DownloadTask {
+            id: "missing-fid-sha256".into(),
+            name: "ubuntu.iso".into(),
+            url: "https://cdn.torbox.app/ubuntu.iso".into(),
+            save_dir: dl_dir.to_string_lossy().to_string(),
+            file_path: iso_path.to_string_lossy().to_string(),
+            total_bytes: payload.len() as u64,
+            downloaded_bytes: payload.len() as u64,
+            speed_bytes_per_sec: 0,
+            eta_seconds: Some(0),
+            status: DownloadStatus::Completed,
+            priority: DownloadPriority::Normal,
+            queue_order: 1,
+            error: None,
+            connections: 4,
+            supports_range: true,
+            segments: Vec::new(),
+            source_provider: Some(DebridProviderKind::TorBox),
+            cloud_source: Some(CloudDownloadSource {
+                account_id: "tb_acc".into(),
+                item_id: "555".into(),
+                file_id: Some("99".into()), // Missing from item.files!
+                kind: CloudItemKind::Torrent,
+                zip: false,
+                selected_file_ids: None,
+                expected_md5: None,
+            }),
+            subtitle_summary: None,
+            waiting_for_network: false,
+            auto_subtitles_override: None,
+            extract_summary: None,
+            remote_host: Some("cdn.torbox.app".into()),
+            is_sparse: false,
+            expected_md5: None,
+            integrity_status: None,
+            integrity_digest: None,
+            integrity_error: None,
+            request_headers: None,
+            created_at: Utc::now().to_rfc3339(),
+            completed_at: Some(Utc::now().to_rfc3339()),
+        };
+        storage.upsert_download(&task).unwrap();
+        mgr.inner.tasks.write().await.insert(task.id.clone(), task);
+
+        let res = mgr.verify_download_integrity("missing-fid-sha256").await.unwrap();
+        assert_eq!(res.algorithm, "sha256");
+        assert_eq!(res.digest, sha256);
+        assert_eq!(res.expected_match, Some(true));
+
+        let events = mgr.get_events("missing-fid-sha256");
+        assert!(
+            events.iter().any(|e| e.level == "warn" && e.message.contains("file_id=99 not found")),
+            "Expected WARN log when file_id is not found in TorBox item.files, got: {events:?}"
+        );
+
+        let rows = storage.list_downloads().unwrap();
+        let row = rows.iter().find(|r| r.id == "missing-fid-sha256").unwrap();
+        assert_eq!(row.integrity_status.as_deref(), Some("verified"));
+        assert_eq!(row.integrity_digest.as_deref(), Some(sha256.as_str()));
+        assert_eq!(
+            row.expected_md5, None,
+            "SHA-256 hash must not be written into expected_md5 column"
+        );
     }
 }

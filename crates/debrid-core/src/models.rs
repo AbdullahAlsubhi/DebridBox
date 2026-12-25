@@ -106,7 +106,7 @@ pub struct UserAccountInfo {
     pub total_downloaded_bytes: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CloudItemKind {
     Torrent,
@@ -135,6 +135,8 @@ pub struct CloudFile {
     pub short_name: String,
     pub size: u64,
     pub direct_link: Option<String>,
+    #[serde(default)]
+    pub md5: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -349,6 +351,8 @@ pub struct CloudDownloadSource {
     pub zip: bool,
     #[serde(default)]
     pub selected_file_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub expected_md5: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -422,6 +426,23 @@ pub struct DownloadTask {
     pub remote_host: Option<String>,
     #[serde(default)]
     pub is_sparse: bool,
+    /// Optional provider-supplied expected MD5 hex digest (e.g. TorBox per-file `md5`).
+    #[serde(default)]
+    pub expected_md5: Option<String>,
+    /// File integrity verification state: `"verifying"`, `"verified"`, `"mismatch"`, `"computed"`, `"error"`.
+    #[serde(default)]
+    pub integrity_status: Option<String>,
+    /// Computed hex digest from the latest integrity verification run.
+    #[serde(default)]
+    pub integrity_digest: Option<String>,
+    /// Human-readable error or mismatch details from integrity verification.
+    #[serde(default)]
+    pub integrity_error: Option<String>,
+    /// Optional per-download HTTP headers captured from browser integration
+    /// (`Cookie`, `Referer`, `User-Agent`, `Authorization`). Stored in SQLite for
+    /// authenticated resume, but skipped during UI/diagnostic serialization.
+    #[serde(default, skip_serializing)]
+    pub request_headers: Option<std::collections::HashMap<String, String>>,
     pub created_at: String,
     pub completed_at: Option<String>,
 }
@@ -713,6 +734,9 @@ pub struct AppSettings {
     pub ask_subtitles_on_video: bool,
     #[serde(default = "default_true")]
     pub auto_resume_on_reconnect: bool,
+    /// Automatically verify completed downloads against provider-supplied checksums (e.g. TorBox MD5).
+    #[serde(default = "default_true")]
+    pub auto_verify_integrity: bool,
     /// Strictly OFF by default. When enabled, extracts completed archives via HatchZip in place.
     #[serde(default)]
     pub auto_extract_archives: bool,
@@ -734,6 +758,14 @@ pub struct AppSettings {
     pub watch_list_enabled: bool,
     #[serde(default = "default_watch_interval")]
     pub watch_list_interval_mins: u64,
+    #[serde(default = "default_browser_integration_enabled")]
+    pub browser_integration_enabled: bool,
+    #[serde(default = "default_browser_bridge_port")]
+    pub browser_bridge_port: u16,
+    #[serde(default)]
+    pub browser_bridge_token: String,
+    #[serde(default)]
+    pub browser_bring_to_front: bool,
     #[serde(default)]
     pub schema_version: u32,
 }
@@ -764,6 +796,24 @@ fn default_subtitles_per_language() -> usize {
 
 fn default_watch_interval() -> u64 {
     30
+}
+
+fn default_browser_integration_enabled() -> bool {
+    !cfg!(any(target_os = "android", target_os = "ios"))
+}
+
+pub const DEFAULT_BROWSER_BRIDGE_PORT: u16 = 45821;
+
+fn default_browser_bridge_port() -> u16 {
+    DEFAULT_BROWSER_BRIDGE_PORT
+}
+
+pub fn generate_bridge_token() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
 }
 
 pub const CURRENT_SETTINGS_SCHEMA: u32 = 2;
@@ -815,6 +865,7 @@ impl Default for AppSettings {
             diagnostics_enabled: true,
             ask_subtitles_on_video: true,
             auto_resume_on_reconnect: true,
+            auto_verify_integrity: true,
             auto_extract_archives: false,
             extract_use_hatchzip: !cfg!(target_os = "android"),
             hatchzip_path: String::new(),
@@ -824,6 +875,10 @@ impl Default for AppSettings {
             media_server_token: String::new(),
             watch_list_enabled: true,
             watch_list_interval_mins: 30,
+            browser_integration_enabled: default_browser_integration_enabled(),
+            browser_bridge_port: DEFAULT_BROWSER_BRIDGE_PORT,
+            browser_bridge_token: String::new(),
+            browser_bring_to_front: false,
             schema_version: CURRENT_SETTINGS_SCHEMA,
         }
     }

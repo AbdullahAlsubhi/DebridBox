@@ -13,11 +13,11 @@ pub mod subtitles;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, RwLock};
 use uuid::Uuid;
 
 use crate::debrid::{create_provider, DebridProvider};
@@ -44,12 +44,15 @@ pub struct QuickActionOutcome {
     pub needs_file_selection: bool,
 }
 
+type CloudItemCacheKey = (String, String, CloudItemKind);
+
 #[derive(Clone)]
 pub struct AppEngine {
     storage: Arc<Storage>,
     client: Client,
     downloads: DownloadManager,
     app_data_dir: PathBuf,
+    cloud_item_cache: Arc<RwLock<HashMap<CloudItemCacheKey, (Instant, CloudItem)>>>,
 }
 
 impl AppEngine {
@@ -124,12 +127,17 @@ impl AppEngine {
             })
         });
 
+        let cloud_item_cache: Arc<RwLock<HashMap<CloudItemCacheKey, (Instant, CloudItem)>>> =
+            Arc::new(RwLock::new(HashMap::new()));
+
         let fetcher_storage = storage.clone();
         let fetcher_client = client.clone();
+        let fetcher_cache = cloud_item_cache.clone();
         let cloud_item_fetcher: CloudItemFetcher = Arc::new(
             move |account_id: String, item_id: String, kind: CloudItemKind| {
                 let st = fetcher_storage.clone();
                 let cl = fetcher_client.clone();
+                let cache_arc = fetcher_cache.clone();
                 Box::pin(async move {
                     let acc = st
                         .get_account(&account_id)?
@@ -137,8 +145,24 @@ impl AppEngine {
                         .ok_or_else(|| {
                             DebridError::NotFound("No Debrid account for cloud item fetch".into())
                         })?;
+                    let key = (acc.id.clone(), item_id.clone(), kind);
+                    {
+                        let cache = cache_arc.read().await;
+                        if let Some((ts, cached)) = cache.get(&key) {
+                            if ts.elapsed() < Duration::from_secs(60) && !cached.files.is_empty() {
+                                return Ok(cached.clone());
+                            }
+                        }
+                    }
                     let provider = create_provider(cl, &acc);
-                    provider.get_item_details(&acc.id, &item_id, kind).await
+                    let fetched = provider.get_item_details(&acc.id, &item_id, kind).await?;
+                    if !fetched.files.is_empty() {
+                        let now = Instant::now();
+                        let mut cache = cache_arc.write().await;
+                        cache.retain(|_, (ts, _)| now.duration_since(*ts) < Duration::from_secs(120));
+                        cache.insert(key, (now, fetched.clone()));
+                    }
+                    Ok(fetched)
                 })
             },
         );
@@ -158,6 +182,7 @@ impl AppEngine {
             client,
             downloads,
             app_data_dir,
+            cloud_item_cache,
         })
     }
 
@@ -636,9 +661,51 @@ impl AppEngine {
 
     // ---- Cloud Debrid Operations ----
 
+    async fn cache_cloud_items(&self, items: &[CloudItem]) {
+        if items.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut cache = self.cloud_item_cache.write().await;
+        cache.retain(|_, (ts, _)| now.duration_since(*ts) < Duration::from_secs(120));
+        for item in items {
+            if !item.files.is_empty() {
+                cache.insert(
+                    (item.account_id.clone(), item.id.clone(), item.kind),
+                    (now, item.clone()),
+                );
+            }
+        }
+    }
+
+    async fn get_cached_or_fetch_cloud_item(
+        &self,
+        account: &DebridAccount,
+        provider: &dyn DebridProvider,
+        item_id: &str,
+        kind: CloudItemKind,
+    ) -> Option<CloudItem> {
+        let key = (account.id.clone(), item_id.to_string(), kind);
+        {
+            let cache = self.cloud_item_cache.read().await;
+            if let Some((ts, item)) = cache.get(&key) {
+                if ts.elapsed() < Duration::from_secs(60) && !item.files.is_empty() {
+                    return Some(item.clone());
+                }
+            }
+        }
+        let fetched = provider.get_item_details(&account.id, item_id, kind).await.ok()?;
+        if !fetched.files.is_empty() {
+            self.cache_cloud_items(std::slice::from_ref(&fetched)).await;
+        }
+        Some(fetched)
+    }
+
     pub async fn list_cloud_items(&self, account_id: Option<&str>) -> Result<Vec<CloudItem>> {
         let (account, provider) = self.resolve_provider(account_id)?;
-        provider.list_items(&account.id).await
+        let items = provider.list_items(&account.id).await?;
+        self.cache_cloud_items(&items).await;
+        Ok(items)
     }
 
     pub async fn get_cloud_item_details(
@@ -648,7 +715,9 @@ impl AppEngine {
         account_id: Option<&str>,
     ) -> Result<CloudItem> {
         let (account, provider) = self.resolve_provider(account_id)?;
-        provider.get_item_details(&account.id, item_id, kind).await
+        let item = provider.get_item_details(&account.id, item_id, kind).await?;
+        self.cache_cloud_items(std::slice::from_ref(&item)).await;
+        Ok(item)
     }
 
     async fn add_magnet_or_torrent_url(
@@ -871,6 +940,7 @@ impl AppEngine {
             .ok();
 
         if let Some(item) = details {
+            self.cache_cloud_items(std::slice::from_ref(&item)).await;
             if item.download_ready && !item.files.is_empty() {
                 let real_files = filter_real_torrent_files(&item.files);
                 if real_files.len() == 1 {
@@ -880,7 +950,7 @@ impl AppEngine {
                         .await?;
                     let task = self
                         .downloads
-                        .enqueue_with_options(
+                        .enqueue_full(
                             direct_url,
                             Some(file.short_name.clone()),
                             save_dir,
@@ -893,8 +963,13 @@ impl AppEngine {
                                 kind: item.kind,
                                 zip: false,
                                 selected_file_ids: None,
+                                expected_md5: file.md5.clone(),
                             }),
                             fetch_subtitles,
+                            None,
+                            Some(file.name.clone()),
+                            Some(item.name.clone()),
+                            file.md5.clone(),
                         )
                         .await?;
                     return Ok(QuickActionOutcome {
@@ -984,6 +1059,39 @@ impl AppEngine {
         fetch_subtitles: Option<bool>,
         selected_file_ids: Option<Vec<String>>,
     ) -> Result<DownloadTask> {
+        self.download_cloud_file_full(
+            item_id,
+            file_id,
+            file_name,
+            kind,
+            zip,
+            account_id,
+            save_dir,
+            fetch_subtitles,
+            selected_file_ids,
+            None,
+            None,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_cloud_file_full(
+        &self,
+        item_id: &str,
+        file_id: Option<&str>,
+        file_name: Option<String>,
+        kind: CloudItemKind,
+        zip: bool,
+        account_id: Option<&str>,
+        save_dir: Option<String>,
+        fetch_subtitles: Option<bool>,
+        selected_file_ids: Option<Vec<String>>,
+        relative_path: Option<String>,
+        root_folder: Option<String>,
+        expected_md5: Option<String>,
+    ) -> Result<DownloadTask> {
         let (account, provider) = self.resolve_provider(account_id)?;
         if let Some(ref d) = save_dir {
             let _ = self.remember_save_dir(d).await;
@@ -992,12 +1100,23 @@ impl AppEngine {
         let mut effective_zip = zip;
         let mut effective_name = file_name;
         let mut effective_selected_ids = selected_file_ids.filter(|v| !v.is_empty());
+        let mut effective_rel_path = relative_path.filter(|s| !s.trim().is_empty());
+        let mut effective_root_folder = root_folder.filter(|s| !s.trim().is_empty());
+        let mut effective_md5 = expected_md5
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
         let mut can_local_zip_stage = false;
 
         // Inspect cloud item files when downloading whole item / ZIP so single-file items
         // download directly and multi-file ZIPs use our provider-agnostic resumable ZIP64 engine.
         if effective_file_id.is_none() {
-            if let Ok(details) = provider.get_item_details(&account.id, item_id, kind).await {
+            if let Some(details) = self
+                .get_cached_or_fetch_cloud_item(&account, provider.as_ref(), item_id, kind)
+                .await
+            {
+                if effective_root_folder.is_none() && !details.name.trim().is_empty() {
+                    effective_root_folder = Some(details.name.clone());
+                }
                 if effective_selected_ids.is_none() && details.files.len() == 1 {
                     let only = &details.files[0];
                     if !effective_zip || only.short_name.to_ascii_lowercase().ends_with(".zip") {
@@ -1005,6 +1124,12 @@ impl AppEngine {
                         effective_zip = false;
                         if effective_name.is_none() {
                             effective_name = Some(only.short_name.clone());
+                        }
+                        if effective_rel_path.is_none() {
+                            effective_rel_path = Some(only.name.clone());
+                        }
+                        if effective_md5.is_none() {
+                            effective_md5 = only.md5.clone();
                         }
                     }
                 }
@@ -1017,6 +1142,12 @@ impl AppEngine {
                                 effective_selected_ids = None;
                                 if effective_name.is_none() {
                                     effective_name = Some(only.short_name.clone());
+                                }
+                                if effective_rel_path.is_none() {
+                                    effective_rel_path = Some(only.name.clone());
+                                }
+                                if effective_md5.is_none() {
+                                    effective_md5 = only.md5.clone();
                                 }
                             }
                         }
@@ -1035,6 +1166,31 @@ impl AppEngine {
                     }
                 }
             }
+        } else if !effective_zip
+            && (effective_rel_path.is_none()
+                || effective_root_folder.is_none()
+                || effective_md5.is_none())
+        {
+            // Backfill relative subfolder path + provider MD5 from cached item metadata
+            // (fetched at most once per torrent per 60s across multi-file batches!).
+            if let Some(details) = self
+                .get_cached_or_fetch_cloud_item(&account, provider.as_ref(), item_id, kind)
+                .await
+            {
+                if effective_root_folder.is_none() && !details.name.trim().is_empty() {
+                    effective_root_folder = Some(details.name.clone());
+                }
+                if let Some(ref fid) = effective_file_id {
+                    if let Some(matched) = details.files.iter().find(|f| &f.id == fid) {
+                        if effective_rel_path.is_none() && !matched.name.trim().is_empty() {
+                            effective_rel_path = Some(matched.name.clone());
+                        }
+                        if effective_md5.is_none() {
+                            effective_md5 = matched.md5.clone();
+                        }
+                    }
+                }
+            }
         }
 
         let direct_url = if effective_zip && can_local_zip_stage {
@@ -1048,7 +1204,7 @@ impl AppEngine {
                 .await?
         };
         self.downloads
-            .enqueue_with_options(
+            .enqueue_full(
                 direct_url,
                 effective_name,
                 save_dir,
@@ -1061,8 +1217,13 @@ impl AppEngine {
                     kind,
                     zip: effective_zip,
                     selected_file_ids: effective_selected_ids,
+                    expected_md5: effective_md5.clone(),
                 }),
                 fetch_subtitles,
+                None,
+                if effective_zip { None } else { effective_rel_path },
+                effective_root_folder,
+                if effective_zip { None } else { effective_md5 },
             )
             .await
     }
@@ -1088,12 +1249,62 @@ impl AppEngine {
         connections: Option<usize>,
         fetch_subtitles: Option<bool>,
     ) -> Result<DownloadTask> {
+        self.enqueue_direct_download_with_headers(url, name, save_dir, connections, fetch_subtitles, None)
+            .await
+    }
+
+    pub async fn enqueue_direct_download_with_headers(
+        &self,
+        url: String,
+        name: Option<String>,
+        save_dir: Option<String>,
+        connections: Option<usize>,
+        fetch_subtitles: Option<bool>,
+        request_headers: Option<std::collections::HashMap<String, String>>,
+    ) -> Result<DownloadTask> {
         if let Some(ref d) = save_dir {
             let _ = self.remember_save_dir(d).await;
         }
         self.downloads
-            .enqueue_with_options(url, name, save_dir, None, connections, None, fetch_subtitles)
+            .enqueue_with_headers(
+                url,
+                name,
+                save_dir,
+                None,
+                connections,
+                None,
+                fetch_subtitles,
+                request_headers,
+            )
             .await
+    }
+
+    /// Ensures a non-empty per-install random bridge token exists in settings and returns `(port, token)`.
+    pub async fn ensure_browser_bridge_credentials(&self) -> Result<(u16, String)> {
+        let mut settings = self.storage.get_settings()?;
+        let mut changed = false;
+        if settings.browser_bridge_port < 1024 {
+            settings.browser_bridge_port = crate::models::DEFAULT_BROWSER_BRIDGE_PORT;
+            changed = true;
+        }
+        if settings.browser_bridge_token.trim().len() < 16 {
+            settings.browser_bridge_token = crate::models::generate_bridge_token();
+            changed = true;
+        }
+        if changed {
+            self.storage.save_settings(&settings)?;
+            self.downloads.update_settings(settings.clone()).await;
+        }
+        Ok((settings.browser_bridge_port, settings.browser_bridge_token))
+    }
+
+    /// Generates a brand-new random browser bridge token and persists it.
+    pub async fn regenerate_browser_bridge_token(&self) -> Result<String> {
+        let mut settings = self.storage.get_settings()?;
+        settings.browser_bridge_token = crate::models::generate_bridge_token();
+        self.storage.save_settings(&settings)?;
+        self.downloads.update_settings(settings.clone()).await;
+        Ok(settings.browser_bridge_token)
     }
 
     pub async fn get_downloads_snapshot(&self) -> DownloadsSnapshot {
@@ -1211,10 +1422,16 @@ impl AppEngine {
         .map_err(|e| DebridError::Other(format!("Checksum task panicked: {e}")))?
     }
 
+    pub async fn verify_download_integrity(&self, id: &str) -> Result<ChecksumResult> {
+        self.downloads.verify_download_integrity(id).await
+    }
+
     // ---- Settings Backup / Export & Import (PC <-> Android) ----
 
     pub fn export_settings_bundle(&self, include_api_keys: bool) -> Result<String> {
         let mut settings = self.storage.get_settings()?;
+        // Browser bridge token is strictly machine-local and never exported in backups
+        settings.browser_bridge_token.clear();
         let mut custom_indexers = self.storage.list_custom_indexers()?;
         let accounts = if include_api_keys {
             self.storage.list_accounts()?
@@ -1247,6 +1464,11 @@ impl AppEngine {
 
         let current = self.storage.get_settings()?;
         let mut next = bundle.settings;
+
+        // Preserve machine-local browser bridge token across backup imports
+        if next.browser_bridge_token.trim().is_empty() {
+            next.browser_bridge_token = current.browser_bridge_token;
+        }
 
         // Preserve existing subtitle API keys when importing a redacted (no-keys) backup
         if !bundle.includes_api_keys {
@@ -1852,12 +2074,56 @@ fn is_newer_semver(current: &str, latest: &str) -> bool {
 
 /// Identifies tracker promotional/junk files bundled in torrents (e.g. `YIFYStatus.com.txt`,
 /// `www.YTS.MX.jpg`, `RARBG.txt`, `RARBG_DO_NOT_MIRROR.exe`, `.nfo`, `.url`, tiny promo banners,
-/// and short `sample` video clips). Never flags actual movie/TV/anime/game files even when their
-/// release name contains a group tag like `[YTS.MX]` or `-RARBG`.
+/// and short `sample` video clips). Never flags actual movie/TV/anime/game files or integrity
+/// verification/checksum files (`.md5`, `.sfv`, `.sha1`, `.sha256`, `.sha512`, `.par2`, `.crc`,
+/// `SHA256SUMS.txt`, etc.).
 pub fn is_torrent_junk_file(name: &str, size: u64) -> bool {
     let lower = name.trim().to_lowercase();
     let base = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
-    let ext = base.rsplit('.').next().unwrap_or("");
+    let ext = base
+        .rsplit_once('.')
+        .map(|(_, e)| e)
+        .unwrap_or("");
+
+    // Never skip verification / checksum / hash / parity files!
+    if matches!(
+        ext,
+        "md5"
+            | "sfv"
+            | "sha1"
+            | "sha256"
+            | "sha512"
+            | "sha3"
+            | "b2sum"
+            | "blake2"
+            | "blake3"
+            | "crc"
+            | "crc32"
+            | "par"
+            | "par2"
+            | "sig"
+            | "asc"
+            | "cksum"
+    ) {
+        return false;
+    }
+
+    // Protect checksum manifests even when named *.txt or placed under an MD5/checksums folder
+    if base.contains("checksum")
+        || base.contains("md5sum")
+        || base.contains("sha1sum")
+        || base.contains("sha256sum")
+        || base.contains("sha512sum")
+        || base.contains("b2sum")
+        || lower.contains("/md5/")
+        || lower.contains("\\md5\\")
+        || lower.starts_with("md5/")
+        || lower.starts_with("md5\\")
+        || lower.contains("/checksums/")
+        || lower.contains("\\checksums\\")
+    {
+        return false;
+    }
 
     // Explicit tracker decoy executables / info files
     if base.contains("rarbg_do_not_mirror")
@@ -1868,10 +2134,10 @@ pub fn is_torrent_junk_file(name: &str, size: u64) -> bool {
         return true;
     }
 
-    // Text / web / checksum junk bundled next to media or games
+    // Tracker promotional text / web shortcuts bundled next to media or games
     if matches!(
         ext,
-        "txt" | "nfo" | "url" | "lnk" | "website" | "html" | "htm" | "sfv" | "md5" | "torrent"
+        "txt" | "nfo" | "url" | "lnk" | "website" | "html" | "htm" | "torrent"
     ) {
         return true;
     }
@@ -1916,6 +2182,67 @@ mod tests {
     use crate::search::{parse_human_size, torznab::parse_torznab_xml};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn test_filter_real_torrent_files_keeps_verification_files_and_filters_promo_junk() {
+        let mk = |id: &str, name: &str, size: u64| CloudFile {
+            id: id.into(),
+            name: name.into(),
+            short_name: name.rsplit('/').next().unwrap_or(name).into(),
+            size,
+            direct_link: None,
+            md5: None,
+        };
+        let archive_pack = vec![
+            mk("0", "OpenArchive-Pack/part-01.bin", 72_000_000_000),
+            mk("1", "OpenArchive-Pack/part-02.bin", 47_000_000_000),
+            mk("2", "OpenArchive-Pack/part-03.bin", 20_000_000_000),
+            mk("3", "OpenArchive-Pack/part-04.bin", 7_000_000_000),
+            mk("4", "OpenArchive-Pack/part-05.bin", 412_000_000),
+            mk("5", "OpenArchive-Pack/part-06.bin", 2_200_000),
+            mk("6", "OpenArchive-Pack/setup.exe", 7_020_000),
+            mk("7", "OpenArchive-Pack/Verify BIN files before installation.bat", 69),
+            mk("8", "OpenArchive-Pack/MD5/pack-bins.md5", 390),
+            mk("9", "OpenArchive-Pack/MD5/QuickSFV.EXE", 101_000),
+            mk("10", "OpenArchive-Pack/MD5/QuickSFV.ini", 155),
+        ];
+        let kept = filter_real_torrent_files(&archive_pack);
+        assert_eq!(kept.len(), 11, "ALL 11 archive pack files including MD5/pack-bins.md5 must be kept!");
+        assert!(kept.iter().any(|f| f.id == "8" && f.short_name == "pack-bins.md5"));
+
+        // Additional checksum/verification formats must NEVER be flagged as junk
+        for safe_name in [
+            "release.sfv",
+            "SHA256SUMS",
+            "SHA256SUMS.txt",
+            "checksums.txt",
+            "game.sha256",
+            "game.sha1",
+            "game.sha512",
+            "archive.par2",
+            "MD5/notes.txt",
+        ] {
+            assert!(
+                !is_torrent_junk_file(safe_name, 512),
+                "Verification file '{safe_name}' must NOT be classified as junk!"
+            );
+        }
+
+        // Real tracker promotional decoys are still filtered
+        for junk_name in [
+            "RARBG_DO_NOT_MIRROR.exe",
+            "YIFYStatus.com.txt",
+            "www.YTS.MX.jpg",
+            "Torrent Downloaded From ExtraTorrent.txt",
+            "release.nfo",
+            "Sample/movie.sample.mkv",
+        ] {
+            assert!(
+                is_torrent_junk_file(junk_name, 50_000),
+                "Expected tracker promo file '{junk_name}' to be classified as junk"
+            );
+        }
+    }
 
     #[test]
     fn test_hash_and_human_size_parsing() {
@@ -2354,6 +2681,7 @@ mod tests {
                 short_name: "The.Batman.2022.1080p.WEBRip-[YTS.MX].mp4".into(),
                 size: 3_500_000_000,
                 direct_link: None,
+                md5: None,
             },
             CloudFile {
                 id: "2".into(),
@@ -2361,6 +2689,7 @@ mod tests {
                 short_name: "www.YTS.MX.jpg".into(),
                 size: 52_000,
                 direct_link: None,
+                md5: None,
             },
             CloudFile {
                 id: "3".into(),
@@ -2368,6 +2697,7 @@ mod tests {
                 short_name: "YIFYStatus.com.txt".into(),
                 size: 358,
                 direct_link: None,
+                md5: None,
             },
         ];
         let real = filter_real_torrent_files(&yts_files);
@@ -2530,6 +2860,21 @@ mod tests {
         // Games must NOT receive movie HDR/Dolby badges
         let game = detect_media_tags("OpenArena HDR Edition PC Game", "Games");
         assert!(game.is_empty(), "Games must not get video badges: {game:?}");
+
+        // 2160p HEVC UHD Blu-ray Remux implies HDR unless explicitly tagged SDR
+        let fgt = detect_media_tags(
+            "The.Batman.2022.2160p.BluRay.REMUX.HEVC.DTS-HD.MA.TrueHD.7.1.Atmos-FGT",
+            "Movies",
+        );
+        assert!(fgt.contains(&"HDR".to_string()), "2160p UHD Remux should tag HDR: {fgt:?}");
+        assert!(fgt.contains(&"4K".to_string()), "got {fgt:?}");
+        assert!(fgt.contains(&"REMUX".to_string()), "got {fgt:?}");
+
+        let sdr = detect_media_tags(
+            "Classic.2022.2160p.BluRay.REMUX.HEVC.SDR-GRP",
+            "Movies",
+        );
+        assert!(!sdr.contains(&"HDR".to_string()), "Explicit SDR must not tag HDR: {sdr:?}");
     }
 
     #[tokio::test]

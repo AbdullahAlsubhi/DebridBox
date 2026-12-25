@@ -219,11 +219,12 @@ jobs:
           - **Android:** `*_android_arm64-v8a.apk` (Android 7.0+ / arm64-v8a)
           - **Verification:** `SHA256SUMS.txt`
 
-          ### Highlights in v0.13.1
-          - **Smooth Pointer-Event Drag-and-Drop Queue:** Replaced native HTML5 drag-and-drop (which Windows WebView2 blocked with `🚫`) with smooth pointer-event dragging, floating preview card, edge auto-scroll, and drop-to-pause across **Downloading Now**, **Up Next**, and **Paused**
-          - **Multi-Select & Bulk Delete in Downloads:** Select multiple downloads with checkmarks (including **Shift+Click** range selection and one-click **Select All** on Completed) to **Remove from list** or **Delete files** in one action
-          - **Download as Separate ZIPs:** When selecting multiple items in **Debrid Cloud** or **Search** (or multiple files in the **File Picker**), pack each item into its own resumable multi-connection ZIP64 archive across all supported Debrid providers so multi-file packs never flood the Downloads queue
-          - **Everything from v0.13.0:** One-by-one download mode, collapsible desktop sidebar (`Ctrl+B`), sort by save folder, global GCRA multi-connection speed limiter, resumable Cloud ZIP downloads, 12 dark themes, and 8 languages (including Arabic RTL)
+          ### Highlights in v0.14.0
+          - **Browser Integration & Media Sniffer (Chrome, Edge, Brave, Firefox):** Intercept browser downloads and detect HLS (`.m3u8`) / direct video streams with an optional on-page floating download button, per-site hide toggle, and authenticated Cookie/Referer header forwarding into DebridRelay's 32-connection Rust engine
+          - **Built-In File Integrity Verification & Sidecar Checksums:** Verify completed downloads against provider MD5 digests or local/cloud sidecar checksum manifests (`.md5`, `.sha256`, `.sha1` including `MD5/` subfolder manifests), with single-flight hashing, per-pack sidecar caching, and an optional auto-verify setting
+          - **Collapsible Multi-File Pack Grouping & Folder Structure Preservation:** Multi-file cloud packs collapse into a single expandable dropdown row, preserve nested subdirectories (such as `MD5/`), keep verification/checksum files intact, and show completion timestamps on finished items
+          - **Custom Themes, Compact View & Faster File Opening:** Create your own custom theme colors, switch themes and languages via clean dropdowns, toggle MDM-style compact rows, collapse the sidebar to an animated icon rail, and click any completed download's filename (or the **Open** button) to open it immediately
+          - **Rock-Solid Pause/Resume & Windows In-App Updater:** Hardened single-flight pause/resume state machine on NTFS sparse multi-segment downloads and fixed Windows in-app updater handoff so updates install cleanly without restarting into the old version
 
           ### Quick Install
           **Windows (PowerShell):**

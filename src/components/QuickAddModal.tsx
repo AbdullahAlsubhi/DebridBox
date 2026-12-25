@@ -200,6 +200,9 @@ export function QuickAddModal({
                       accountId: outcome.item.account_id,
                       saveDir: targetDir,
                       fetchSubtitles: choice.fetchSubtitles,
+                      relativePath: f.name,
+                      rootFolder: outcome.item.name,
+                      expectedMd5: f.md5 ?? null,
                     });
                     started++;
                   }

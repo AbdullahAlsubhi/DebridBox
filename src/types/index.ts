@@ -45,6 +45,7 @@ export interface CloudFile {
   short_name: string;
   size: number;
   direct_link: string | null;
+  md5?: string | null;
 }
 
 export interface CloudItem {
@@ -162,6 +163,16 @@ export interface SegmentProgress {
   done: boolean;
 }
 
+export interface CloudDownloadSource {
+  account_id: string;
+  item_id: string;
+  file_id?: string | null;
+  kind: CloudItemKind;
+  zip: boolean;
+  selected_file_ids?: string[] | null;
+  expected_md5?: string | null;
+}
+
 export interface DownloadTask {
   id: string;
   name: string;
@@ -180,12 +191,17 @@ export interface DownloadTask {
   supports_range: boolean;
   segments: SegmentProgress[];
   source_provider: DebridProviderKind | null;
+  cloud_source?: CloudDownloadSource | null;
   subtitle_summary: string | null;
   waiting_for_network?: boolean;
   auto_subtitles_override?: boolean | null;
   extract_summary?: string | null;
   remote_host?: string | null;
   is_sparse?: boolean;
+  expected_md5?: string | null;
+  integrity_status?: "verifying" | "verified" | "mismatch" | "computed" | "error" | string | null;
+  integrity_digest?: string | null;
+  integrity_error?: string | null;
   created_at: string;
   completed_at: string | null;
 }
@@ -392,7 +408,15 @@ export type AppTheme =
   | "onedark"
   | "tokyonight"
   | "solarized"
-  | "vesper";
+  | "vesper"
+  | "custom";
+
+export interface CustomThemeColors {
+  bg: string;
+  surface: string;
+  fg: string;
+  accent: string;
+}
 
 export interface AppSettings {
   download_dir: string;
@@ -425,6 +449,7 @@ export interface AppSettings {
   diagnostics_enabled?: boolean;
   ask_subtitles_on_video?: boolean;
   auto_resume_on_reconnect?: boolean;
+  auto_verify_integrity?: boolean;
   auto_extract_archives?: boolean;
   extract_use_hatchzip?: boolean;
   hatchzip_path?: string;
@@ -434,7 +459,27 @@ export interface AppSettings {
   media_server_token?: string;
   watch_list_enabled?: boolean;
   watch_list_interval_mins?: number;
+  browser_integration_enabled?: boolean;
+  browser_bridge_port?: number;
+  browser_bridge_token?: string;
+  browser_bring_to_front?: boolean;
   schema_version?: number;
+}
+
+export interface BrowserBridgeStatus {
+  running: boolean;
+  enabled: boolean;
+  port: number;
+  token: string;
+  extension_dir: string;
+  firefox_extension_dir: string;
+  error: string | null;
+}
+
+export interface BrowserCapturedEvent {
+  id: string;
+  name: string;
+  host: string | null;
 }
 
 export type NavTab = "home" | "search" | "cloud" | "downloads" | "watchlist" | "settings";

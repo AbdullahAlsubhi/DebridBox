@@ -1,17 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  Bookmark,
-  Cloud,
-  Download,
-  Home,
-  Loader2,
-  PanelLeftOpen,
-  Plus,
-  Search,
-  Settings,
-  ShieldAlert,
-  X,
-} from "lucide-react";
+import { Download, Loader2, ShieldAlert, X } from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
 import { ToastContainer } from "./components/ToastContainer";
 import { FilePickerModal } from "./components/FilePickerModal";
@@ -34,7 +22,7 @@ import { DownloadsView } from "./views/DownloadsView";
 import { WatchListView } from "./views/WatchListView";
 import { SettingsView } from "./views/SettingsView";
 import { api } from "./lib/api";
-import { detectClipboardLink, formatSpeed, setSpeedUnit } from "./lib/format";
+import { detectClipboardLink, setSpeedUnit } from "./lib/format";
 import { playCompletionChime } from "./lib/sound";
 import {
   applyThemeToDocument,
@@ -103,7 +91,18 @@ const DEFAULT_SETTINGS: AppSettings = {
   speed_limit_kbps: 0,
   auto_check_cache: true,
   auto_download_cached: true,
-  enabled_search_engines: ["linuxtracker"],
+  enabled_search_engines: [
+    "knaben",
+    "apibay",
+    "solidtorrents",
+    "torrentscsv",
+    "limetorrents",
+    "fitgirl",
+    "eztv",
+    "yts",
+    "nyaa",
+    "linuxtracker",
+  ],
   torbox_seed_preference: 1,
   media_player_path: "",
   theme: "dark",
@@ -499,9 +498,9 @@ export default function App() {
           applyThemeToDocument(theme, false);
           document.title = translate(lang, "app.title");
           setSettings({ ...s, language: lang, theme });
-          window.setTimeout(() => {
+          if (s.update_feed_url && s.update_feed_url.trim().length > 0) {
             api
-              .checkForUpdates(s.update_feed_url?.trim() || null)
+              .checkForUpdates(s.update_feed_url)
               .then((res) => {
                 if (res.update_available) {
                   setStartupUpdate(res);
@@ -516,7 +515,7 @@ export default function App() {
                 }
               })
               .catch(() => {});
-          }, 1500);
+          }
         })
         .catch(() => {})
         .finally(scheduleDismissSplash),
@@ -538,6 +537,7 @@ export default function App() {
     let unlistenUpdate: (() => void) | null = null;
     let unlistenCompleted: (() => void) | null = null;
     let unlistenWatch: (() => void) | null = null;
+    let unlistenBrowser: (() => void) | null = null;
 
     api
       .onDownloadsUpdate((snap) => setDownloads(snap))
@@ -580,6 +580,18 @@ export default function App() {
       })
       .catch(() => {});
 
+    api
+      .onBrowserCaptured((evt) => {
+        notify("info", translate(getActiveLanguage(), "toast.browserCaptured"), evt.name);
+        if (settingsRef.current.browser_bring_to_front) {
+          navigateTab("downloads");
+        }
+      })
+      .then((fn) => {
+        unlistenBrowser = fn;
+      })
+      .catch(() => {});
+
     return () => {
       window.clearTimeout(splashMaxTimer);
       if (minDelayTimer !== null) window.clearTimeout(minDelayTimer);
@@ -587,6 +599,7 @@ export default function App() {
       if (unlistenUpdate) unlistenUpdate();
       if (unlistenCompleted) unlistenCompleted();
       if (unlistenWatch) unlistenWatch();
+      if (unlistenBrowser) unlistenBrowser();
     };
   }, [refreshPlatformInfo, refreshAccounts, refreshEngines, refreshCloud, notify]);
 
@@ -1211,85 +1224,6 @@ export default function App() {
       />
 
       <main className="flex-1 min-w-0 h-full pb-[60px] md:pb-0 overflow-hidden flex flex-col">
-        {/* Compact Desktop Top Strip shown ONLY while sidebar is hidden */}
-        {sidebarHidden && (
-          <div className="hidden md:flex shrink-0 items-center gap-1.5 border-b border-[#D4BE98]/12 bg-[#151518] px-3 py-1.5 select-none">
-            <button
-              type="button"
-              onClick={toggleSidebarHidden}
-              title={translate(appLang, "sidebar.showTitle")}
-              aria-label={translate(appLang, "sidebar.show")}
-              className="db-press inline-flex items-center gap-1.5 rounded-lg border border-[#D4BE98]/15 bg-[#222226] hover:bg-[#2A2A2F] hover:border-[#E78A4E]/40 px-2.5 py-1 text-xs font-medium text-[#EAE0CC] cursor-pointer shrink-0"
-            >
-              <PanelLeftOpen className="h-3.5 w-3.5 text-[#E78A4E] rtl:scale-x-[-1]" />
-              <span className="hidden lg:inline">{translate(appLang, "sidebar.show")}</span>
-            </button>
-
-            <span className="h-4 w-px bg-[#D4BE98]/12 mx-0.5 shrink-0" />
-
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
-              {(
-                [
-                  { id: "home" as const, label: translate(appLang, "nav.home"), icon: Home },
-                  { id: "search" as const, label: translate(appLang, "nav.search"), icon: Search },
-                  { id: "cloud" as const, label: translate(appLang, "nav.cloudShort"), icon: Cloud, badge: cloudItems.length > 0 ? cloudItems.length : 0 },
-                  { id: "downloads" as const, label: translate(appLang, "nav.downloads"), icon: Download, accentBadge: downloads.active_count },
-                  { id: "watchlist" as const, label: translate(appLang, "nav.watchlist"), icon: Bookmark, accentBadge: watchNewCount },
-                  { id: "settings" as const, label: translate(appLang, "nav.settings"), icon: Settings },
-                ] as const
-              ).map((navItem) => {
-                const NavIcon = navItem.icon;
-                const isAct = activeTab === navItem.id;
-                return (
-                  <button
-                    key={navItem.id}
-                    type="button"
-                    onClick={() => handleSelectSidebarTab(navItem.id)}
-                    className={`db-press inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer shrink-0 ${
-                      isAct
-                        ? "bg-[#E78A4E]/15 text-[#E78A4E] border border-[#E78A4E]/30"
-                        : "text-[#99896E] hover:text-[#EAE0CC] hover:bg-[#D4BE98]/[0.06] border border-transparent"
-                    }`}
-                  >
-                    <NavIcon className="h-3.5 w-3.5 shrink-0" />
-                    <span>{navItem.label}</span>
-                    {"accentBadge" in navItem && navItem.accentBadge > 0 && (
-                      <span className="inline-flex items-center rounded-full bg-[#E78A4E] px-1.5 py-0 text-[10px] font-bold text-[#1B1B1E] tabular-nums">
-                        {navItem.accentBadge}
-                      </span>
-                    )}
-                    {"badge" in navItem && navItem.badge > 0 && (
-                      <span className="text-[10px] text-[#766A56] tabular-nums">
-                        {navItem.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="ms-auto flex items-center gap-2 shrink-0">
-              {downloads.active_count > 0 && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectSidebarTab("downloads")}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#E78A4E]/30 bg-[#E78A4E]/10 px-2.5 py-1 text-[11px] font-semibold text-[#E78A4E] tabular-nums cursor-pointer"
-                >
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#E78A4E] animate-pulse" />
-                  <span dir="ltr">{formatSpeed(downloads.total_speed_bytes_per_sec, settings.speed_unit)}</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleOpenQuickAdd}
-                className="db-press inline-flex items-center gap-1 rounded-lg bg-[#E78A4E] hover:bg-[#F09B63] px-2.5 py-1 text-xs font-semibold text-[#1B1B1E] cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5 stroke-[2.25]" />
-                <span>{translate(appLang, "common.add")}</span>
-              </button>
-            </div>
-          </div>
-        )}
         {showAndroidStorageBanner && (
           <div className="db-banner-enter shrink-0 flex items-center justify-between gap-2.5 border-b border-amber-500/35 bg-amber-500/15 px-3.5 py-2 text-xs">
             <div className="flex items-center gap-2 min-w-0 text-amber-100">
@@ -1464,6 +1398,7 @@ export default function App() {
             snapshot={downloads}
             speedUnit={settings.speed_unit}
             maxConcurrent={settings.max_concurrent_downloads}
+            defaultDownloadDir={settings.download_dir}
             onToggleOneByOne={handleToggleOneByOne}
             isAndroid={isAndroid}
             powerAction={powerAction}

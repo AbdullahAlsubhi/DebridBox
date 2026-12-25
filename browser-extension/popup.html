@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DebridRelay</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="header">
+      <div class="brand">
+        <img src="icons/icon32.png" alt="DebridRelay" class="logo" />
+        <div>
+          <div class="title">DebridRelay</div>
+          <div class="subtitle" id="version-label">Browser Integration</div>
+        </div>
+      </div>
+      <div class="status-pill offline" id="status-pill">
+        <span class="dot"></span>
+        <span id="status-text">Checking...</span>
+      </div>
+    </header>
+
+    <div class="banner hidden" id="active-banner">
+      <span class="banner-dot"></span>
+      <span id="active-text">Downloading...</span>
+    </div>
+
+    <div class="banner warn hidden" id="warn-banner">
+      <span id="warn-text"></span>
+    </div>
+
+    <div class="banner warn hidden" id="perm-banner" style="justify-content: space-between;">
+      <span>Allow site &amp; cookie access for downloads</span>
+      <button type="button" id="btn-grant-perms" class="btn-primary">Allow</button>
+    </div>
+
+    <section class="card hidden" id="videos-card">
+      <div class="section-head">
+        <span class="section-label" id="videos-label">Videos on this page</span>
+      </div>
+      <div id="videos-list" class="recent-list"></div>
+    </section>
+
+    <section class="card">
+      <div class="row">
+        <div>
+          <div class="row-title">Catch browser downloads</div>
+          <div class="row-desc">Send links, cookies &amp; headers to DebridRelay</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="toggle-enabled" />
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="row">
+        <div>
+          <div class="row-title">Show floating video popup</div>
+          <div class="row-desc">Turn off to always hide &amp; download videos from here</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="toggle-video-popup" />
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="row">
+        <div class="row-title">Minimum file size</div>
+        <select id="min-size-select" class="select">
+          <option value="0">All files (0 KB)</option>
+          <option value="100">100 KB+</option>
+          <option value="1024">1 MB+</option>
+          <option value="10240">10 MB+</option>
+          <option value="51200">50 MB+</option>
+        </select>
+      </div>
+
+      <div class="divider hidden" id="site-divider"></div>
+
+      <div class="row hidden" id="site-row">
+        <div class="site-meta">
+          <div class="row-title">Current site</div>
+          <div class="row-desc mono truncate" id="site-host"></div>
+        </div>
+        <button type="button" id="btn-skip-site" class="btn-ghost">Skip site</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-head">
+        <span class="section-label">Recent Captures</span>
+        <button type="button" id="btn-clear-recent" class="link-btn hidden">Clear</button>
+      </div>
+      <div id="recent-list" class="recent-list">
+        <div class="empty">No browser downloads captured yet.</div>
+      </div>
+    </section>
+
+    <details class="card settings-fold">
+      <summary class="fold-summary">Connection Settings</summary>
+      <div class="fold-body">
+        <label class="field">
+          <span>Local Port</span>
+          <input type="number" id="input-port" min="1024" max="65535" placeholder="45821" />
+        </label>
+        <label class="field">
+          <span>Pairing Token (auto-loaded from app)</span>
+          <input type="password" id="input-token" placeholder="Auto-configured" autocomplete="off" />
+        </label>
+        <div class="fold-actions">
+          <button type="button" id="btn-save-conn" class="btn-primary">Save &amp; Test</button>
+          <button type="button" id="btn-reset-conn" class="btn-ghost">Auto</button>
+        </div>
+      </div>
+    </details>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

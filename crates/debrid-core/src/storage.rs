@@ -77,6 +77,11 @@ impl Storage {
                 extract_summary TEXT,
                 priority TEXT NOT NULL DEFAULT 'normal',
                 queue_order INTEGER NOT NULL DEFAULT 0,
+                request_headers_json TEXT,
+                expected_md5 TEXT,
+                integrity_status TEXT,
+                integrity_digest TEXT,
+                integrity_error TEXT,
                 created_at TEXT NOT NULL,
                 completed_at TEXT
             );
@@ -95,6 +100,11 @@ impl Storage {
             "ALTER TABLE downloads ADD COLUMN queue_order INTEGER NOT NULL DEFAULT 0",
             [],
         );
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN request_headers_json TEXT", []);
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN expected_md5 TEXT", []);
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN integrity_status TEXT", []);
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN integrity_digest TEXT", []);
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN integrity_error TEXT", []);
         conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS watch_list (
@@ -298,9 +308,10 @@ impl Storage {
                 resolve_field("setting/subdl_api_key", &mut settings.subdl_api_key);
                 resolve_field("setting/wyzie_api_key", &mut settings.wyzie_api_key);
                 resolve_field("setting/media_server_token", &mut settings.media_server_token);
+                resolve_field("setting/browser_bridge_token", &mut settings.browser_bridge_token);
 
                 if settings.schema_version < crate::models::CURRENT_SETTINGS_SCHEMA {
-                    for id in ["linuxtracker"] {
+                    for id in ["fitgirl", "eztv", "limetorrents", "linuxtracker"] {
                         if !settings.enabled_search_engines.iter().any(|e| e == id) {
                             settings.enabled_search_engines.push(id.to_string());
                         }
@@ -338,6 +349,7 @@ impl Storage {
             store_field("setting/subdl_api_key", &mut stored.subdl_api_key);
             store_field("setting/wyzie_api_key", &mut stored.wyzie_api_key);
             store_field("setting/media_server_token", &mut stored.media_server_token);
+            store_field("setting/browser_bridge_token", &mut stored.browser_bridge_token);
         }
         stored
     }
@@ -414,7 +426,9 @@ impl Storage {
             SELECT id, name, url, save_dir, file_path, total_bytes, downloaded_bytes,
                    status, error, connections, supports_range, segments_json,
                    source_provider, subtitle_summary, cloud_source_json, created_at, completed_at,
-                   auto_subtitles_override, extract_summary, priority, queue_order
+                   auto_subtitles_override, extract_summary, priority, queue_order,
+                   request_headers_json, expected_md5, integrity_status, integrity_digest,
+                   integrity_error
             FROM downloads
             ORDER BY created_at DESC
             "#,
@@ -429,6 +443,11 @@ impl Storage {
             let extract_summary: Option<String> = row.get(18)?;
             let priority_str: Option<String> = row.get(19)?;
             let queue_order: i64 = row.get::<_, Option<i64>>(20)?.unwrap_or(0);
+            let request_headers_json: Option<String> = row.get(21)?;
+            let expected_md5_col: Option<String> = row.get(22)?;
+            let integrity_status: Option<String> = row.get(23)?;
+            let integrity_digest: Option<String> = row.get(24)?;
+            let integrity_error: Option<String> = row.get(25)?;
             let url_str: String = row.get(2)?;
             let remote_host = crate::diagnostics::url_host_only(&url_str);
             let segments: Vec<SegmentProgress> =
@@ -436,6 +455,18 @@ impl Storage {
             let cloud_source: Option<CloudDownloadSource> = cloud_source_json
                 .as_deref()
                 .and_then(|j| serde_json::from_str(j).ok());
+            let expected_md5 = expected_md5_col
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    cloud_source
+                        .as_ref()
+                        .and_then(|cs| cs.expected_md5.clone())
+                        .filter(|s| !s.trim().is_empty())
+                });
+            let request_headers: Option<std::collections::HashMap<String, String>> =
+                request_headers_json
+                    .as_deref()
+                    .and_then(|j| serde_json::from_str(j).ok());
             Ok(DownloadTask {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -466,6 +497,11 @@ impl Storage {
                 extract_summary,
                 remote_host,
                 is_sparse: false,
+                expected_md5,
+                integrity_status,
+                integrity_digest,
+                integrity_error,
+                request_headers,
                 created_at: row.get(15)?,
                 completed_at: row.get(16)?,
             })
@@ -487,15 +523,21 @@ impl Storage {
             None => None,
         };
         let auto_subs_int: Option<i64> = task.auto_subtitles_override.map(|b| if b { 1 } else { 0 });
+        let request_headers_json = match &task.request_headers {
+            Some(map) if !map.is_empty() => Some(serde_json::to_string(map)?),
+            _ => None,
+        };
         conn.execute(
             r#"
             INSERT INTO downloads (
                 id, name, url, save_dir, file_path, total_bytes, downloaded_bytes,
                 status, error, connections, supports_range, segments_json,
                 source_provider, subtitle_summary, cloud_source_json, created_at, completed_at,
-                auto_subtitles_override, extract_summary, priority, queue_order
+                auto_subtitles_override, extract_summary, priority, queue_order,
+                request_headers_json, expected_md5, integrity_status, integrity_digest,
+                integrity_error
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 url = excluded.url,
@@ -515,7 +557,12 @@ impl Storage {
                 auto_subtitles_override = excluded.auto_subtitles_override,
                 extract_summary = excluded.extract_summary,
                 priority = excluded.priority,
-                queue_order = excluded.queue_order
+                queue_order = excluded.queue_order,
+                request_headers_json = excluded.request_headers_json,
+                expected_md5 = excluded.expected_md5,
+                integrity_status = excluded.integrity_status,
+                integrity_digest = excluded.integrity_digest,
+                integrity_error = excluded.integrity_error
             "#,
             params![
                 task.id,
@@ -539,6 +586,11 @@ impl Storage {
                 task.extract_summary,
                 task.priority.as_str(),
                 task.queue_order,
+                request_headers_json,
+                task.expected_md5,
+                task.integrity_status,
+                task.integrity_digest,
+                task.integrity_error,
             ],
         )?;
         Ok(())
@@ -563,6 +615,11 @@ impl Storage {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "UPDATE downloads SET status = 'paused' WHERE status IN ('downloading', 'starting', 'queued')",
+            [],
+        )?;
+        // Clear any transient 'verifying' status left behind if the app closed mid-hash
+        conn.execute(
+            "UPDATE downloads SET integrity_status = NULL WHERE integrity_status = 'verifying'",
             [],
         )?;
         Ok(())

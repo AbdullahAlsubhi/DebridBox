@@ -81,6 +81,7 @@ impl PremiumizeProvider {
                     short_name: short,
                     size: c.size.unwrap_or(0).max(0) as u64,
                     direct_link: c.link,
+                    md5: None,
                 }
             })
             .collect()
@@ -106,6 +107,7 @@ impl PremiumizeProvider {
             short_name: short,
             size: parsed.size.unwrap_or(0).max(0) as u64,
             direct_link: parsed.link,
+            md5: None,
         })
     }
 

@@ -174,6 +174,9 @@ export function FilePickerModal({
         zip: false,
         accountId: current.account_id,
         saveDir: targetDir,
+        relativePath: file.name,
+        rootFolder: current.name,
+        expectedMd5: file.md5 ?? null,
       });
       onSaveDirUsed(targetDir);
       onNotify("success", t("toast.downloadStartedPlain"), file.short_name);
@@ -206,6 +209,9 @@ export function FilePickerModal({
           zip: false,
           accountId: current.account_id,
           saveDir: targetDir,
+          relativePath: file.name,
+          rootFolder: current.name,
+          expectedMd5: file.md5 ?? null,
         });
         started++;
       } catch (e) {
@@ -242,6 +248,9 @@ export function FilePickerModal({
         selectedFileIds: chosen.length > 1 ? chosen.map((f) => f.id) : null,
         accountId: current.account_id,
         saveDir: targetDir,
+        relativePath: chosen.length === 1 ? chosen[0].name : null,
+        rootFolder: current.name,
+        expectedMd5: chosen.length === 1 ? chosen[0].md5 ?? null : null,
       });
       onSaveDirUsed(targetDir);
       onNotify(
