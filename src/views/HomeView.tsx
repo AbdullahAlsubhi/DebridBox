@@ -594,13 +594,6 @@ export const HomeView = memo(function HomeView({
                         </button>
                       )}
                       <button
-                        onClick={() => api.openFilePath(tItem.file_path).catch(() => {})}
-                        title={t("home.openFile")}
-                        className="rounded-md border border-[#E78A4E]/35 bg-[#E78A4E]/15 hover:bg-[#E78A4E]/28 px-2 py-1 text-[11px] font-semibold text-[#EAE0CC] hover:text-white cursor-pointer"
-                      >
-                        {t("common.open")}
-                      </button>
-                      <button
                         onClick={() => api.revealInFolder(tItem.file_path).catch(() => {})}
                         title={t("home.openFolder")}
                         className="rounded-md p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] cursor-pointer"

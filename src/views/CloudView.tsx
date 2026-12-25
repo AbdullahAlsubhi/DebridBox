@@ -805,70 +805,83 @@ export const CloudView = memo(function CloudView({
 
                 {/* Action buttons */}
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0 ps-6 sm:ps-0">
-                  {item.download_ready && (
-                    <>
-                      <button
-                        onClick={() => handleQuickPlay(item)}
-                        disabled={busyId !== null}
-                        title={
-                          isAndroid ? t("cloud.playMobileTitle") : t("cloud.playDesktopTitle")
-                        }
-                        className="db-press min-h-[36px] md:min-h-0 inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 disabled:opacity-50 cursor-pointer"
-                      >
-                        {busyId === `play:${item.id}` ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Play className="h-3.5 w-3.5" />
-                        )}
-                        <span>{t("common.play")}</span>
-                      </button>
-
-                      <button
-                        onClick={() => handleQuickDownload(item)}
-                        disabled={busyId !== null}
-                        className="db-press inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
-                      >
-                        {busyId === `dl:${item.id}` ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Download className="h-3.5 w-3.5" />
-                        )}
-                        <span>{t("common.download")}</span>
-                      </button>
-
-                      {onInspectZip &&
+                  {item.download_ready &&
+                    (() => {
+                      const isSingleZip =
+                        Boolean(onInspectZip) &&
                         ((item.files.length === 1 && /\.zip$/i.test(item.files[0].short_name)) ||
-                          (item.files.length === 0 && /\.zip$/i.test(item.name))) && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onInspectZip({
-                                mode: "cloud",
-                                itemId: item.id,
-                                fileId: item.files[0]?.id ?? null,
-                                kind: item.kind,
-                                zip: false,
-                                accountId: item.account_id,
-                                title: item.files[0]?.short_name ?? item.name,
-                              })
-                            }
-                            title={t("cloud.browseZipTitle")}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#D4BE98]/22 bg-[#D4BE98]/[0.06] hover:bg-[#D4BE98]/[0.12] px-2.5 py-1.5 text-xs font-medium text-[#D4BE98] cursor-pointer"
-                          >
-                            <FileArchive className="h-3.5 w-3.5" />
-                            <span>{t("cloud.browseZip")}</span>
-                          </button>
-                        )}
+                          (item.files.length === 0 && /\.zip$/i.test(item.name)));
+                      const canPlay =
+                        !isSingleZip &&
+                        (item.files.length === 0 ||
+                          item.files.some(
+                            (f) => isVideoFileName(f.short_name) || isVideoFileName(f.name)
+                          ));
+                      return (
+                        <>
+                          {isSingleZip && onInspectZip ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onInspectZip({
+                                  mode: "cloud",
+                                  itemId: item.id,
+                                  fileId: item.files[0]?.id ?? null,
+                                  kind: item.kind,
+                                  zip: false,
+                                  accountId: item.account_id,
+                                  title: item.files[0]?.short_name ?? item.name,
+                                })
+                              }
+                              title={t("cloud.browseZipTitle")}
+                              className="db-press min-h-[36px] md:min-h-0 inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.09] px-2.5 py-1.5 text-xs font-medium text-slate-200 cursor-pointer"
+                            >
+                              <FileArchive className="h-3.5 w-3.5 text-[#D4BE98]" />
+                              <span>{t("cloud.browseZip")}</span>
+                            </button>
+                          ) : canPlay ? (
+                            <button
+                              onClick={() => handleQuickPlay(item)}
+                              disabled={busyId !== null}
+                              title={
+                                isAndroid
+                                  ? t("cloud.playMobileTitle")
+                                  : t("cloud.playDesktopTitle")
+                              }
+                              className="db-press min-h-[36px] md:min-h-0 inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 disabled:opacity-50 cursor-pointer"
+                            >
+                              {busyId === `play:${item.id}` ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Play className="h-3.5 w-3.5" />
+                              )}
+                              <span>{t("common.play")}</span>
+                            </button>
+                          ) : null}
 
-                      <button
-                        onClick={() => onOpenFiles(item)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.09] bg-white/[0.04] hover:bg-white/[0.09] px-2.5 py-1.5 text-xs font-medium text-slate-200 cursor-pointer"
-                      >
-                        <FolderOpen className="h-3.5 w-3.5 text-indigo-300" />
-                        <span>{t("common.files")}</span>
-                      </button>
-                    </>
-                  )}
+                          <button
+                            onClick={() => handleQuickDownload(item)}
+                            disabled={busyId !== null}
+                            className="db-press inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+                          >
+                            {busyId === `dl:${item.id}` ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Download className="h-3.5 w-3.5" />
+                            )}
+                            <span>{t("common.download")}</span>
+                          </button>
+
+                          <button
+                            onClick={() => onOpenFiles(item)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.09] bg-white/[0.04] hover:bg-white/[0.09] px-2.5 py-1.5 text-xs font-medium text-slate-200 cursor-pointer"
+                          >
+                            <FolderOpen className="h-3.5 w-3.5 text-indigo-300" />
+                            <span>{t("common.files")}</span>
+                          </button>
+                        </>
+                      );
+                    })()}
 
                   {item.provider === "tor_box" && item.kind === "torrent" && (
                     <>

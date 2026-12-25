@@ -1,4 +1,4 @@
-// DebridRelay Floating Video Downloader Overlay (IDM / MDM style)
+// DebridRelay Floating Video Downloader Overlay
 // Runs inside a closed Shadow DOM so site CSS can never interfere with it.
 
 (() => {

@@ -2024,7 +2024,11 @@ pub fn get_autostart_enabled() -> CmdResult<bool> {
     }
     #[cfg(target_os = "linux")]
     {
-        if let Some(cfg) = dirs::config_dir() {
+        let cfg = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")));
+        if let Some(cfg) = cfg {
             return Ok(cfg.join("autostart").join("debridrelay.desktop").exists());
         }
         return Ok(false);
@@ -2082,7 +2086,11 @@ pub fn set_autostart_enabled(enabled: bool) -> CmdResult<bool> {
     }
     #[cfg(target_os = "linux")]
     {
-        let Some(cfg) = dirs::config_dir() else {
+        let cfg = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")));
+        let Some(cfg) = cfg else {
             return Err("Could not locate ~/.config directory".into());
         };
         let dir = cfg.join("autostart");

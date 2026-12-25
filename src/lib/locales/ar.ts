@@ -849,7 +849,7 @@ export const AR: Record<TranslationKey, string> = {
   "toast.browserCaptured": "تم الالتقاط من المتصفح",
   "settings.startWithSystem": "التشغيل مع النظام (في شريط المهام)",
   "settings.startWithSystemDesc": "تشغيل هادئ في الخلفية عند بدء التشغيل لالتقاط تنزيلات المتصفح دائماً",
-  "settings.browserExtTitle": "إضافة المتصفح (بديل MDM)",
+  "settings.browserExtTitle": "تكامل المتصفح",
   "settings.browserExtDesc": "التقاط تنزيلات المتصفح تلقائياً مع الكوكيز وروابط المواقع المسجّلة وبسرعة تصل إلى 32 اتصالاً",
   "settings.browserExtListening": "يعمل : {port}",
   "settings.browserExtOffline": "الجسر متوقف",

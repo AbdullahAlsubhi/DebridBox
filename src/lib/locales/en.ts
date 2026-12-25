@@ -847,7 +847,7 @@ export const EN = {
   "toast.browserCaptured": "Captured from browser",
   "settings.startWithSystem": "Start with system (in tray)",
   "settings.startWithSystemDesc": "Launch quietly in the system tray at login so browser downloads are always caught",
-  "settings.browserExtTitle": "Browser Extension (Replace Browser / MDM)",
+  "settings.browserExtTitle": "Browser Integration",
   "settings.browserExtDesc": "Automatically catch browser downloads with session cookies, referer & up to 32x connections",
   "settings.browserExtListening": "Listening : {port}",
   "settings.browserExtOffline": "Bridge offline",

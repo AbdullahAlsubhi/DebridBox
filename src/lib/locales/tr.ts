@@ -849,7 +849,7 @@ export const TR: Record<TranslationKey, string> = {
   "toast.browserCaptured": "Tarayıcıdan yakalandı",
   "settings.startWithSystem": "Sistemle başlat (tepside)",
   "settings.startWithSystemDesc": "Tarayıcı indirmelerinin her zaman yakalanması için oturum açılışında sessizce tepside başlat",
-  "settings.browserExtTitle": "Tarayıcı Uzantısı (MDM Yerine)",
+  "settings.browserExtTitle": "Tarayıcı Entegrasyonu",
   "settings.browserExtDesc": "Oturum çerezleri, referer ve 32 bağlantıya kadar hızla tarayıcı indirmelerini otomatik yakalar",
   "settings.browserExtListening": "Dinliyor : {port}",
   "settings.browserExtOffline": "Köprü çevrimdışı",

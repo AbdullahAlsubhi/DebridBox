@@ -1445,7 +1445,7 @@ export const DownloadsView = memo(function DownloadsView({
             )}
             <button
               onClick={onOpenQuickAdd}
-              className="db-press min-h-[38px] md:min-h-0 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+              className="db-press min-h-[38px] md:min-h-0 inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.09] px-3 py-1.5 text-xs font-medium text-slate-200 cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>{isAndroid ? t("downloads.addUrl") : t("downloads.addDirectUrl")}</span>
@@ -1497,7 +1497,7 @@ export const DownloadsView = memo(function DownloadsView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* View Density Toggle (Cards vs MDM-style Compact Table) */}
+            {/* View Density Toggle (Cards vs Compact Table) */}
             <div
               role="group"
               aria-label={t("downloads.viewModeAria")}
@@ -1533,7 +1533,7 @@ export const DownloadsView = memo(function DownloadsView({
               </button>
             </div>
 
-            {/* One-by-one Download Mode Toggle (Steam-style sequential queue vs concurrent) */}
+            {/* One-by-one Download Mode Toggle (Sequential queue vs concurrent) */}
             <button
               type="button"
               onClick={onToggleOneByOne}
@@ -2233,13 +2233,13 @@ const DownloadCard = memo(function DownloadCard({
           </button>
         )}
 
-        {/* Source pill (MDM-style Web / TorBox / RD / AD / PM tag) */}
+        {/* Source pill (Web / TorBox / RD / AD / PM tag) */}
         <span
           dir="ltr"
           className={`inline-flex items-center justify-center rounded px-1.5 py-0.5 text-[10px] font-semibold w-12 shrink-0 border ${
             task.source_provider
               ? providerAccent(task.source_provider)
-              : "border-emerald-500/35 bg-emerald-500/15 text-emerald-300"
+              : "border-white/[0.1] bg-white/[0.04] text-slate-300"
           }`}
         >
           {compactSourceLabel(task.source_provider)}
@@ -2369,7 +2369,7 @@ const DownloadCard = memo(function DownloadCard({
         {/* Compact Action Icons */}
         <div
           data-no-drag="true"
-          className="flex items-center justify-end gap-0.5 shrink-0 md:min-w-[140px]"
+          className="flex items-center justify-end gap-0.5 shrink-0 md:min-w-[116px]"
           onClick={(e) => e.stopPropagation()}
           onDoubleClick={(e) => e.stopPropagation()}
         >
@@ -2442,16 +2442,6 @@ const DownloadCard = memo(function DownloadCard({
               ) : (
                 <ShieldCheck className="h-3 w-3" />
               )}
-            </button>
-          )}
-          {task.status === "completed" && (
-            <button
-              type="button"
-              onClick={onOpenFile}
-              title={isAndroid ? t("downloads.openAndroidTitle") : t("home.openFile")}
-              className="rounded-md bg-[#E78A4E]/15 hover:bg-[#E78A4E]/28 border border-[#E78A4E]/35 px-2 py-0.5 text-[10.5px] font-semibold text-[#EAE0CC] hover:text-white cursor-pointer shrink-0 me-0.5"
-            >
-              {isAndroid ? t("common.openWith") : t("common.open")}
             </button>
           )}
           <button
@@ -2953,7 +2943,7 @@ const DownloadCard = memo(function DownloadCard({
           </span>
         </div>
 
-        {/* Multi-segment visualizer (IDM / MDM style) */}
+        {/* Multi-segment visualizer */}
         {task.segments.length > 1 && task.status !== "completed" && (
           <div
             className="grid gap-1"
@@ -3129,7 +3119,7 @@ const DownloadPackCard = memo(function DownloadPackCard({
             className={`inline-flex items-center justify-center rounded px-1.5 py-0.5 text-[10px] font-semibold w-12 shrink-0 border ${
               group.sourceProvider
                 ? providerAccent(group.sourceProvider)
-                : "border-emerald-500/35 bg-emerald-500/15 text-emerald-300"
+                : "border-white/[0.1] bg-white/[0.04] text-slate-300"
             }`}
           >
             {compactSourceLabel(group.sourceProvider)}
@@ -3141,7 +3131,7 @@ const DownloadPackCard = memo(function DownloadPackCard({
             <span dir="auto" title={group.title} className="text-xs font-semibold text-white truncate">
               {group.title}
             </span>
-            <span className="inline-flex items-center rounded-md border border-[#E78A4E]/30 bg-[#E78A4E]/12 px-1.5 py-0 text-[10px] font-semibold text-[#E78A4E] shrink-0 tabular-nums">
+            <span className="inline-flex items-center rounded-md border border-white/[0.09] bg-white/[0.04] px-1.5 py-0 text-[10px] font-medium text-slate-400 shrink-0 tabular-nums">
               {filesPill}
             </span>
           </div>
@@ -3207,7 +3197,7 @@ const DownloadPackCard = memo(function DownloadPackCard({
 
           {/* Pack action icons */}
           <div
-            className="flex items-center justify-end gap-0.5 shrink-0 md:min-w-[120px]"
+            className="flex items-center justify-end gap-0.5 shrink-0 md:min-w-[116px]"
             onClick={(e) => e.stopPropagation()}
           >
             {hasRunning && (
@@ -3379,7 +3369,7 @@ const DownloadPackCard = memo(function DownloadPackCard({
                 >
                   {group.title}
                 </span>
-                <span className="inline-flex items-center rounded-md border border-[#E78A4E]/35 bg-[#E78A4E]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#E78A4E] shrink-0 tabular-nums">
+                <span className="inline-flex items-center rounded-md border border-white/[0.09] bg-white/[0.04] px-2 py-0.5 text-[10.5px] font-medium text-slate-400 shrink-0 tabular-nums">
                   {filesPill}
                 </span>
               </div>

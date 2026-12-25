@@ -849,7 +849,7 @@ export const RU: Record<TranslationKey, string> = {
   "toast.browserCaptured": "Перехвачено из браузера",
   "settings.startWithSystem": "Запускать с системой (в трее)",
   "settings.startWithSystemDesc": "Тихий запуск в системном трее при входе, чтобы всегда перехватывать загрузки браузера",
-  "settings.browserExtTitle": "Расширение браузера (замена MDM)",
+  "settings.browserExtTitle": "Интеграция с браузером",
   "settings.browserExtDesc": "Автоматический перехват загрузок браузера с cookies, referer и до 32 потоков",
   "settings.browserExtListening": "Активен : {port}",
   "settings.browserExtOffline": "Мост отключён",

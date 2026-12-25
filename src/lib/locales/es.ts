@@ -849,7 +849,7 @@ export const ES: Record<TranslationKey, string> = {
   "toast.browserCaptured": "Capturado del navegador",
   "settings.startWithSystem": "Iniciar con el sistema (en la bandeja)",
   "settings.startWithSystemDesc": "Iniciar minimizado en la bandeja al iniciar sesión para capturar descargas del navegador",
-  "settings.browserExtTitle": "Extensión de navegador (reemplaza MDM)",
+  "settings.browserExtTitle": "Integración con navegador",
   "settings.browserExtDesc": "Captura automáticamente descargas del navegador con cookies de sesión y hasta 32 conexiones",
   "settings.browserExtListening": "Escuchando : {port}",
   "settings.browserExtOffline": "Puente sin conexión",
