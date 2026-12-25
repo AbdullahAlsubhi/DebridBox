@@ -24,3 +24,5 @@ src-tauri/gen/android/app/src/main/assets/
 Thumbs.db
 
 browser-extension-dist/
+.taste-skill/
+docs/.taste-skill/

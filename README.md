@@ -5,6 +5,9 @@
 <h1>DebridRelay</h1>
 
 <p>
+  <a href="https://abdullahalsubhi.github.io/DebridRelay/">
+    <img src="https://img.shields.io/badge/WEBSITE-DEBRIDRELAY-151518?style=for-the-badge&logo=googlechrome&logoColor=E78A4E&labelColor=151518" alt="DebridRelay Website" />
+  </a>
   <a href="https://github.com/AbdullahAlsubhi/DebridRelay/releases/latest">
     <img src="https://img.shields.io/github/v/release/AbdullahAlsubhi/DebridRelay?style=for-the-badge&label=RELEASES&color=151518&labelColor=151518&logo=github&logoColor=E78A4E" alt="Releases" />
   </a>
@@ -13,9 +16,6 @@
   </a>
   <a href="#quick-install">
     <img src="https://img.shields.io/badge/INSTALL-1--LINE-151518?style=for-the-badge&logo=windowsterminal&logoColor=E78A4E&labelColor=151518" alt="Quick Install" />
-  </a>
-  <a href="#screenshots">
-    <img src="https://img.shields.io/badge/SCREENSHOTS-PREVIEW-151518?style=for-the-badge&logo=windows&logoColor=D4BE98&labelColor=151518" alt="Screenshots" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/LICENSE-MIT-151518?style=for-the-badge&logo=opensourceinitiative&logoColor=D4BE98&labelColor=151518" alt="MIT License" />
@@ -81,12 +81,12 @@ curl -fsSL https://raw.githubusercontent.com/AbdullahAlsubhi/DebridRelay/main/in
     <td><img src="docs/images/screen-plugins.png" alt="Search Plugins modal supporting user-installed qBittorrent .py plugins and Torznab endpoints" /></td>
   </tr>
   <tr>
-    <th align="center">Multi-Connection Rust Downloads &amp; Subtitles</th>
-    <th align="center">Debrid Cloud Manager</th>
+    <th align="center">Multi-Connection Rust Downloads, Packs &amp; Checksums</th>
+    <th align="center">Debrid Cloud Manager &amp; Remote ZIP Browser</th>
   </tr>
   <tr>
-    <td><img src="docs/images/screen-downloads.png" alt="16-connection parallel Rust downloader with live segment bar and auto-synced subtitles" /></td>
-    <td><img src="docs/images/screen-cloud.png" alt="Debrid Cloud manager with Play, Download, and file inspection" /></td>
+    <td><img src="docs/images/screen-downloads.png" alt="16-connection parallel Rust downloader with collapsible multi-file packs, nested MD5 subfolder preservation, and Verified integrity badges" /></td>
+    <td><img src="docs/images/screen-cloud.png" alt="Debrid Cloud manager with Play for videos, Browse ZIP for archives, Download, and file inspection" /></td>
   </tr>
   <tr>
     <th align="center">Unified Home Dashboard</th>
@@ -123,13 +123,17 @@ curl -fsSL https://raw.githubusercontent.com/AbdullahAlsubhi/DebridRelay/main/in
     - Import existing plugins from a local qBittorrent installation (`nova3/engines`) in one click on desktop.
     - Connect custom **Torznab** endpoints (**Jackett / Prowlarr**) with automatic local server detection.
 - **32-Connection Segmented Rust Download Engine**
-  - Parallel HTTP `206 Partial Content` downloader (1–32 connections, dynamic work-stealing, NTFS sparse allocation on Windows, 64-byte resume overlap verification).
-  - SQLite-persisted byte-exact **Pause &amp; Resume** across restarts, automatic Debrid link refresh on expiry, queue concurrency limits, global speed cap, SHA-256/MD5 checksum verification, optional HatchZip archive extraction, and post-download Sleep/Shutdown actions.
+  - Parallel HTTP `206 Partial Content` downloader (1–32 connections, dynamic work-stealing, NTFS sparse allocation on Windows, 64-byte resume overlap verification, and single-flight pause/resume safety).
+  - SQLite-persisted byte-exact **Pause &amp; Resume** across restarts, automatic Debrid link refresh on expiry, drag-and-drop queue ordering, **One-by-one** sequential mode, **Compact list** &amp; **Cards** view density, collapsible multi-file packs that preserve nested subfolders (`MD5/`, etc.), completion timestamps, click-filename-to-open, global GCRA speed cap, resumable multi-connection ZIP64 packing, optional HatchZip archive extraction, and post-download Sleep/Shutdown actions.
+- **Built-In File Integrity &amp; Sidecar Checksum Verification**
+  - Verify completed downloads against provider MD5 digests or local and on-demand cloud sidecar checksum manifests (`.md5`, `.sha256`, `.sha1`, including nested `MD5/` manifests) with single-flight hashing, per-pack sidecar caching, and an optional auto-verify setting.
+- **Browser Integration &amp; HLS Stream Capture (Desktop)**
+  - Local loopback (`127.0.0.1`) companion extension for Chrome, Edge, Brave, and Firefox that hands browser downloads and HLS (`.m3u8`) / direct web videos straight to DebridRelay with authenticated session cookies and referrer headers, backed by 1-click pairing inside the desktop app. See [PRIVACY.md](PRIVACY.md).
 - **Subtitle Fetch &amp; Audio AutoSync**
   - Multi-language subtitle lookup, backup/restore, manual timing offset, and optional audio-VAD subtitle auto-sync when system **FFmpeg** is installed.
-- **8 Built-In Languages (Full Arabic RTL) &amp; 12 Dark Themes**
+- **8 Built-In Languages (Full Arabic RTL) &amp; 12 Dark Themes + Custom Theme**
   - Native support for English, **العربية** (full right-to-left layout), Español, Русский, Français, Deutsch, Português, and Türkçe.
-  - Ships with **Matte Graphite** as the default theme plus **11 additional dark presets** (True OLED Black, Catppuccin, Dracula, Everforest, Gruvbox Material, Monokai, Nord, One Dark Pro, Tokyo Night, Solarized Dark, and Vesper).
+  - Ships with **Matte Graphite** as the default theme plus **11 additional dark presets** (True OLED Black, Catppuccin, Dracula, Everforest, Gruvbox Material, Monokai, Nord, One Dark Pro, Tokyo Night, Solarized Dark, and Vesper) and a **Custom Theme** color editor.
 - **Cross-Platform &amp; Seamless In-App Updates**
   - **Windows** (`x64` NSIS / MSI), **Linux** (`AppImage` / `.deb` / `.rpm` with native `mpv`/`vlc`, Wayland/X11 clipboard, `systemctl`, XDG handlers), and **Android** (`arm64-v8a` APK with foreground download service and adaptive icons).
   - Built-in release checks with **1-click in-place upgrades** (Windows silent `/S /UPDATE`, Linux AppImage atomic swap, and signed Android APK updates) and responsive scaling up to 1440p / 4K fullscreen displays.
@@ -179,10 +183,13 @@ npx tauri android build --apk --target aarch64
 
 ---
 
-## Community &amp; License
+## Community, Privacy &amp; License
 
+- Project Website: **[abdullahalsubhi.github.io/DebridRelay](https://abdullahalsubhi.github.io/DebridRelay/)**
 - Follow updates on X (Twitter): **[@DebridRelay](https://x.com/DebridRelay)**
 - Report issues &amp; feature requests: [GitHub Issues](https://github.com/AbdullahAlsubhi/DebridRelay/issues)
+- Privacy Policy: [PRIVACY.md](PRIVACY.md) — zero telemetry, zero analytics, strictly local client.
+- Release Verification: All GitHub release binaries are built reproducibly via GitHub Actions from this repository and published alongside `SHA256SUMS.txt`.
 - Licensed under the [MIT License](LICENSE).
 
 ---
