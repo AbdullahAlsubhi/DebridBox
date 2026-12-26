@@ -189,7 +189,7 @@ npx tauri android build --apk --target aarch64
 - Follow updates on X (Twitter): **[@DebridRelay](https://x.com/DebridRelay)**
 - Report issues &amp; feature requests: [GitHub Issues](https://github.com/AbdullahAlsubhi/DebridRelay/issues)
 - Privacy Policy: [PRIVACY.md](PRIVACY.md) — zero telemetry, zero analytics, strictly local client.
-- Release Verification: All GitHub release binaries are built reproducibly via GitHub Actions from this repository and published alongside `SHA256SUMS.txt`.
+- Release Verification &amp; Code Signing Policy: [CODE_SIGNING.md](CODE_SIGNING.md) — all GitHub release binaries are built reproducibly via GitHub Actions from this repository and published alongside `SHA256SUMS.txt`.
 - Licensed under the [MIT License](LICENSE).
 
 ---
