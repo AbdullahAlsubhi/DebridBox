@@ -190,11 +190,37 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download all platform artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
+
+      - name: Package browser extension bundles (Edge/Brave/Chrome & Firefox)
+        run: |
+          set -euo pipefail
+          EXT_VER=$(node -p "require('./browser-extension/manifest.json').version")
+          COMMON_FILES=(background.js content.js popup.html popup.css popup.js icons)
+          for TARGET in chromium firefox; do
+            STAGE="$RUNNER_TEMP/ext-$TARGET"
+            rm -rf "$STAGE"
+            mkdir -p "$STAGE"
+            if [ "$TARGET" = "firefox" ]; then
+              cp browser-extension/manifest.firefox.json "$STAGE/manifest.json"
+              OUT_ZIP="$PWD/release-assets/DebridRelay-Extension-Firefox-v${EXT_VER}.zip"
+            else
+              cp browser-extension/manifest.json "$STAGE/manifest.json"
+              OUT_ZIP="$PWD/release-assets/DebridRelay-Extension-Edge-Chrome-v${EXT_VER}.zip"
+            fi
+            printf '{\n  "port": 45821,\n  "token": ""\n}\n' > "$STAGE/bridge-config.json"
+            for f in "${COMMON_FILES[@]}"; do
+              cp -r "browser-extension/$f" "$STAGE/"
+            done
+            (cd "$STAGE" && zip -r -q "$OUT_ZIP" .)
+          done
+          ls -lh release-assets/DebridRelay-Extension-*.zip
 
       - name: Generate SHA-256 checksums
         run: |
@@ -212,19 +238,18 @@ jobs:
           NOTES=$(cat <<'EOF'
           ## DebridRelay Release
 
-          Prebuilt binaries for **Windows**, **Linux**, and **Android**:
+          Prebuilt binaries for **Windows**, **Linux**, **Android**, and the companion **Browser Extension**:
 
           - **Windows:** `*_x64-setup.exe` (NSIS installer) or `*_x64_en-US.msi`
           - **Linux:** `*.AppImage`, `*.deb` (Debian/Ubuntu), or `*.rpm` (Fedora/RHEL/openSUSE)
           - **Android:** `*_android_arm64-v8a.apk` (Android 7.0+ / arm64-v8a)
+          - **Browser Extension (Free):** `DebridRelay-Extension-Edge-Chrome-*.zip` (Brave / Edge / Chrome) & `DebridRelay-Extension-Firefox-*.zip` (Firefox)
           - **Verification:** `SHA256SUMS.txt`
 
-          ### Highlights in v0.14.0
-          - **Browser Integration & Media Sniffer (Chrome, Edge, Brave, Firefox):** Intercept browser downloads and detect HLS (`.m3u8`) / direct video streams with an optional on-page floating download button, per-site hide toggle, and authenticated Cookie/Referer header forwarding into DebridRelay's 32-connection Rust engine
-          - **Built-In File Integrity Verification & Sidecar Checksums:** Verify completed downloads against provider MD5 digests or local/cloud sidecar checksum manifests (`.md5`, `.sha256`, `.sha1` including `MD5/` subfolder manifests), with single-flight hashing, per-pack sidecar caching, and an optional auto-verify setting
-          - **Collapsible Multi-File Pack Grouping & Folder Structure Preservation:** Multi-file cloud packs collapse into a single expandable dropdown row, preserve nested subdirectories (such as `MD5/`), keep verification/checksum files intact, and show completion timestamps on finished items
-          - **Custom Themes, Compact View & Faster File Opening:** Create your own custom theme colors, switch themes and languages via clean dropdowns, toggle compact list rows, collapse the sidebar to an animated icon rail, and click any completed download's filename to open it immediately
-          - **Rock-Solid Pause/Resume & Windows In-App Updater:** Hardened single-flight pause/resume state machine on NTFS sparse multi-segment downloads and fixed Windows in-app updater handoff so updates install cleanly without restarting into the old version
+          ### Highlights in v0.14.1
+          - **1-Click Local Browser Extension Pairing:** Store-installed and unpacked extensions now pair directly with DebridRelay via a single **Connect → Allow** prompt inside the desktop app — zero manual config or token copying (supported in all 8 languages)
+          - **Bundled Browser Extension Packages:** Every GitHub Release now ships clean, token-free `DebridRelay-Extension-Edge-Chrome-v1.2.0.zip` (for Brave, Edge, Chrome, Vivaldi) and `DebridRelay-Extension-Firefox-v1.2.0.zip` alongside `SHA256SUMS.txt`
+          - **Privacy & Code Signing Policies + Project Website:** Added [PRIVACY.md](https://github.com/AbdullahAlsubhi/DebridRelay/blob/main/PRIVACY.md), [CODE_SIGNING.md](https://github.com/AbdullahAlsubhi/DebridRelay/blob/main/CODE_SIGNING.md), and the live project website at https://abdullahalsubhi.github.io/DebridRelay/
 
           ### Quick Install
           **Windows (PowerShell):**
